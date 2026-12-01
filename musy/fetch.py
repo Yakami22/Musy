@@ -25,6 +25,7 @@ def download(url: str, workdir: Path, cookies_from_browser: str | None = None) -
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
+        "noprogress": True,
         # YouTube needs a JS runtime to solve its challenges; allow node as well as deno.
         "js_runtimes": {"deno": {}, "node": {}},
     }
