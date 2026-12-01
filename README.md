@@ -95,6 +95,12 @@ python scripts/evaluate.py /tmp/t/test_song_truth.json /tmp/out/test_song/notes.
 
 ## Web app
 
+**Try it in Google Colab (free, public link):**
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Yakami22/Musy/blob/main/musy_colab.ipynb)
+Run all cells, then open the `gradio.live` link the last cell prints.
+
+To run it locally:
+
 ```bash
 pip install -e ".[web]"
 musy-web                 # http://127.0.0.1:7860
