@@ -1,0 +1,190 @@
+"""End-to-end pipeline shared by the CLI and the web server."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from .fetch import download, is_url, to_wav
+from .tab import midi_to_name, parse_tuning
+
+# (stage id, label, share of the total progress bar)
+STAGES = [
+    ("load", "Loading audio", 0.03),
+    ("separate", "Separating instruments", 0.72),
+    ("rhythm", "Finding beats & bars", 0.07),
+    ("transcribe", "Transcribing guitar", 0.10),
+    ("chords", "Recognizing chords", 0.04),
+    ("tab", "Writing tab", 0.04),
+]
+
+
+@dataclass
+class Options:
+    separation: str = "best"          # best | fast | none
+    tuning: str = "standard"
+    capo: int = 0
+    max_fret: int = 22
+    start: float | None = None
+    duration: float | None = None
+    onset_threshold: float = 0.55
+    frame_threshold: float = 0.4
+    min_note_ms: float = 80.0
+    min_velocity: float = 0.15
+    min_relative_velocity: float = 0.7
+    subdivisions: int = 4
+    measures_per_line: int = 2
+    bpm: float | None = None
+    stem: str = "guitar"
+    cookies_from_browser: str | None = None
+
+
+class Reporter:
+    """Turns per-stage progress into one overall 0..1 value plus a stage label."""
+
+    def __init__(self, callback: Callable[[str, str, float], None] | None):
+        self.cb = callback
+        self.offsets, acc = {}, 0.0
+        for sid, label, share in STAGES:
+            self.offsets[sid] = (acc, share, label)
+            acc += share
+
+    def __call__(self, stage: str, frac: float = 0.0) -> None:
+        if self.cb:
+            lo, share, label = self.offsets[stage]
+            self.cb(stage, label, min(1.0, lo + share * max(0.0, min(frac, 1.0))))
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_")[:80] or "song"
+
+
+def run(source: str, out_root: Path, opts: Options,
+        progress: Callable[[str, str, float], None] | None = None,
+        song_dir: Path | None = None, title: str | None = None) -> dict:
+    """Process `source` (file path or URL). Writes outputs and returns the result dict."""
+    t0 = time.time()
+    rep = Reporter(progress)
+    tuning = parse_tuning(opts.tuning)
+
+    # 1. input
+    rep("load")
+    if is_url(source):
+        src, fetched = download(source, out_root / "_downloads", opts.cookies_from_browser)
+        title = title or fetched
+    else:
+        src = Path(source).expanduser()
+        if not src.exists():
+            raise FileNotFoundError(f"no such file: {src}")
+        title = title or src.stem
+    song_dir = song_dir or out_root / slug(title)
+    song_dir.mkdir(parents=True, exist_ok=True)
+    mix = to_wav(src, song_dir / "mix.wav", opts.start, opts.duration)
+    rep("load", 1)
+
+    # 2. separation
+    stems: dict[str, Path] = {}
+    if opts.separation == "none":
+        stem_path = mix
+    else:
+        from .separate import separate
+        stems = separate(mix, song_dir / "stems", mode=opts.separation,
+                         progress=lambda f: rep("separate", f))
+        if opts.stem not in stems:
+            raise ValueError(f"no '{opts.stem}' stem (available: {', '.join(stems)})")
+        stem_path = stems[opts.stem]
+    rep("separate", 1)
+
+    # 3. rhythm (on the full mix: the drums carry the beat)
+    from .rhythm import Rhythm, track
+    if opts.bpm:
+        length = float(_duration(mix))
+        beats = np.arange(0.0, length + 60 / opts.bpm, 60.0 / opts.bpm)
+        rhythm = Rhythm(beats, 0, 4, opts.bpm, "fixed")
+    else:
+        rhythm = track(mix)
+    rep("rhythm", 1)
+
+    # 4. transcription
+    from .transcribe import drop_quiet_simultaneous, transcribe
+    low, high = min(tuning) + opts.capo, max(tuning) + opts.max_fret
+    notes = transcribe(stem_path, low, high, onset_threshold=opts.onset_threshold,
+                       frame_threshold=opts.frame_threshold, min_note_ms=opts.min_note_ms,
+                       min_velocity=opts.min_velocity)
+    notes = drop_quiet_simultaneous(notes, opts.min_relative_velocity)
+    rep("transcribe", 1)
+
+    # 5. chords: harmonic stems (no drums/vocals), bass for the root
+    from .chords import recognize
+    harmonic = [stems[k] for k in ("guitar", "piano", "other", "bass") if k in stems] or [mix]
+    chords = recognize(harmonic, stems.get("bass"), rhythm.beats, rhythm.downbeat_phase,
+                       rhythm.beats_per_bar)
+    rep("chords", 1)
+
+    # 6. tab + exports
+    from .export import alphatex
+    from .tab import tablature
+    text, events, grid = tablature(
+        notes, tuning, rhythm.tempo, rhythm.beats, max_fret=opts.max_fret, capo=opts.capo,
+        subdivisions=opts.subdivisions, beats_per_measure=rhythm.beats_per_bar,
+        measures_per_line=opts.measures_per_line, title=title,
+        downbeat_phase=rhythm.downbeat_phase, chords=chords)
+    tex, first_bar = alphatex(events, tuning, grid, title=title, chords=chords,
+                              subdivisions=opts.subdivisions,
+                              beats_per_bar=rhythm.beats_per_bar, capo=opts.capo)
+    (song_dir / "tab.txt").write_text(text)
+    (song_dir / "tab.alphatex").write_text(tex)
+    _write_midi(notes, rhythm.tempo, song_dir / f"{opts.stem}.mid")
+
+    result = {
+        "title": title,
+        "duration": _duration(mix),
+        "tempo": round(rhythm.tempo, 2),
+        "beats_per_bar": rhythm.beats_per_bar,
+        "beat_source": rhythm.source,
+        "beats": [round(float(b), 4) for b in rhythm.beats],
+        "downbeat_phase": rhythm.downbeat_phase,
+        "downbeats": [round(float(b), 4) for b in rhythm.downbeats],
+        "first_bar": first_bar,
+        "tuning": [midi_to_name(m) for m in tuning],
+        "capo": opts.capo,
+        "separation": opts.separation,
+        "chords": [{"start": round(c.start, 3), "end": round(c.end, 3), "label": c.label} for c in chords],
+        "notes": [{"start": round(n.start, 4), "end": round(n.end, 4), "pitch": n.pitch,
+                   "name": midi_to_name(n.pitch), "velocity": round(n.velocity, 3)} for n in notes],
+        "events": [{"slot": e.slot, "end_slot": e.end_slot, "pitches": e.pitches,
+                    "frets": {str(s): f for s, f in sorted(e.fingering.items())}} for e in events],
+        "event_times": [round(grid.to_time(e.slot / opts.subdivisions), 4) for e in events],
+        "subdivisions": opts.subdivisions,
+        "alphatex": tex,
+        "files": sorted(p.name for p in song_dir.glob("*") if p.is_file()),
+        "stems": sorted(stems),
+        "options": asdict(opts),
+        "elapsed": round(time.time() - t0, 1),
+    }
+    (song_dir / "notes.json").write_text(json.dumps(result, indent=1))
+    rep("tab", 1)
+    return result
+
+
+def _duration(path: Path) -> float:
+    import soundfile as sf
+    return round(sf.info(str(path)).duration, 3)
+
+
+def _write_midi(notes, tempo: float, path: Path) -> None:
+    import pretty_midi
+
+    pm = pretty_midi.PrettyMIDI(initial_tempo=tempo)
+    inst = pretty_midi.Instrument(program=pretty_midi.instrument_name_to_program("Electric Guitar (clean)"))
+    for n in notes:
+        inst.notes.append(pretty_midi.Note(velocity=int(30 + 97 * min(n.velocity, 1.0)), pitch=n.pitch,
+                                           start=n.start, end=max(n.end, n.start + 0.05)))
+    pm.instruments.append(inst)
+    pm.write(str(path))

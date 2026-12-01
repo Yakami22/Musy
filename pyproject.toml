@@ -22,15 +22,20 @@ dependencies = [
     "mir_eval",
     "resampy",
     "yt-dlp[default]",
+    "beat-this",
+    "soundfile",
 ]
 
 [project.optional-dependencies]
 test = ["pytest"]
-web = ["gradio>=6"]
+web = ["fastapi", "uvicorn", "python-multipart"]
 
 [project.scripts]
 musy = "musy.cli:main"
-musy-web = "musy.web:main"
+musy-web = "musy.server:main"
 
 [tool.setuptools]
 packages = ["musy"]
+
+[tool.setuptools.package-data]
+musy = ["static/*", "data/*"]

@@ -1,39 +1,60 @@
 # Musy
 
-Turn a song into guitar tabs. Give it an MP3 (or any audio file) or a YouTube
-link; Musy separates the instruments with [Demucs](https://github.com/adefossez/demucs),
-transcribes the guitar stem with Spotify's [basic-pitch](https://github.com/spotify/basic-pitch),
-and writes ASCII tablature.
+Turn a song into guitar tabs. Give it an MP3 (or a YouTube link). Musy isolates
+the guitar, transcribes it, finds the beats, bars and chords, and shows notation
+and tab that follow the recording.
 
-```
-[0:00.5]  bar 1
-e|-------------------0-----3--------0--------------|-------------------------------------------------|
-B|-------1-----3-----------------------3-----------|-------1-----3-----1-----------------------------|
-G|-2-----------------------------------------------|-2-----------------------2-----------0-----------|
-D|-------------------------------------------------|-------------------------------------------------|
-A|-------------------------------------------------|-------------------------------------------------|
-E|-------------------------------------------------|-------------------------------------------------|
-```
+**Try it in Google Colab (free):**
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Yakami22/Musy/blob/main/musy_colab.ipynb)
+Switch the runtime to a T4 GPU, run all cells, and open the link the last cell prints.
+
+## What you get
+
+- **Notation + tab** rendered with [alphaTab](https://alphatab.net), chord names above the bars,
+  bar lines on the real downbeats
+- **A cursor that follows the recording**; click any note to jump there
+- **Audio sources:** full mix, guitar only, everything *except* the guitar (a backing
+  track to play along with), or the tab played by a synth, at 0.5×–1× speed
+- **Chord timeline**
+- **Downloads:** Guitar Pro (`.gp`), print/PDF, MIDI, text tab, the isolated guitar
+  (WAV) and the backing track (MP3)
 
 ## How it works
 
-1. **Input** – local files are decoded with ffmpeg; URLs are fetched with yt-dlp.
-2. **Separation** – Demucs `htdemucs_6s` splits the mix into drums, bass, vocals,
-   guitar, piano and other.
-3. **Transcription** – basic-pitch (ONNX model) turns the guitar stem into note
-   events, limited to the range of the chosen tuning. Notes much quieter than
-   another note starting at the same moment are dropped: they are usually
-   bleed from other instruments or overtones.
-4. **Rhythm** – librosa tracks beats on the full mix; onsets snap to a 16th-note grid.
-5. **Fingering** – every note or chord gets a string/fret. A Viterbi search over
-   all playable shapes prefers compact chord shapes and lower positions, and
-   penalizes big jumps of the fretting hand between consecutive events.
-6. **Output** – per song, under `output/<title>/`:
-   - `tab.txt` – the tablature (also printed to stdout)
-   - `guitar.mid` – transcribed notes as MIDI
-   - `notes.json` – notes and chosen fingerings
-   - `stems/*.wav` – every Demucs stem
-   - `mix.wav` – the decoded input
+| Stage | Method |
+| --- | --- |
+| Separation (Best) | Demucs `htdemucs_ft` removes drums, bass and vocals, then `htdemucs_6s` splits what is left into guitar / piano / other |
+| Separation (Fast) | `htdemucs_6s` only |
+| Beats & bars | [Beat This!](https://github.com/CPJKU/beat_this) (beats + downbeats), cleaned up; falls back to librosa |
+| Notes | Spotify [basic-pitch](https://github.com/spotify/basic-pitch) (ONNX), limited to the guitar's range; quiet notes that start alongside a louder one are dropped as bleed/overtones |
+| Chords | Beat-synchronous chroma of the harmonic stems, with the bass stem weighting the root; Viterbi smoothing that prefers changes on bar lines |
+| Fingering | Viterbi over every playable string/fret shape: compact shapes, small hand movements, plus a prior learned from how real players finger each note (GuitarSet) |
+
+## Accuracy
+
+`scripts/benchmark.py` mixes real guitar recordings from
+[GuitarSet](https://zenodo.org/records/3371780) (annotated with every note's string
+and fret) with drums, bass, organ and brass-like stabs. That's the hard case of a
+band record with horns, like funk or soul. Eight 20-second excerpts (funk, rock,
+bossa nova, jazz, singer-songwriter):
+
+| Metric | v1 | v2 |
+| --- | --- | --- |
+| Guitar stem quality (SI-SDR) | 2.5 dB | **3.9 dB** |
+| Note precision | 0.60 | **0.71** |
+| Note F1 (onset ±50 ms + pitch) | 0.59 | **0.66** |
+| Tab F1 (note **and** string/fret right)¹ | 0.37 | **0.43** |
+| Downbeats found | n/a | **100%** |
+| Chord accuracy (root + major/minor) | n/a | **86%** |
+
+¹ The fingering prior is learned from the *other* GuitarSet players. The
+string choice alone, given perfect notes: 76% → 80% for chord parts and 45% → 62%
+for solos, on players the prior never saw.
+
+The same transcription run on the clean, unseparated guitar scores about 0.80 note
+F1, so separation is still the biggest source of error. Expect a strong draft to
+correct by ear, not a finished transcription, especially for muted funk "scratch"
+rhythm parts.
 
 ## Install
 
@@ -41,79 +62,45 @@ Requires Python 3.10+ and ffmpeg.
 
 ```bash
 pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
-pip install -e .
+pip install -e ".[web]"
 pip install --no-deps basic-pitch
 ```
 
 `basic-pitch` must be installed with `--no-deps`. Its package metadata pins
-`numpy<1.24` and TensorFlow, which don't install on current Python. Musy runs
-its bundled ONNX model through `onnxruntime`, which is a regular dependency.
-(Drop the `--index-url` line if you have a CUDA GPU and want the CUDA build of torch.)
-
-## Usage
-
-```bash
-musy song.mp3
-musy "https://www.youtube.com/watch?v=..." --start 30 --duration 20
-musy song.mp3 --tuning drop-d --capo 2
-musy guitar_only.wav --no-separate          # already a solo guitar recording
-```
-
-Useful options (`musy --help` for all):
-
-| option | meaning |
-| --- | --- |
-| `--start`, `--duration` | process only part of the song (separation is the slow step) |
-| `--tuning` | `standard`, `drop-d`, `half-down`, `full-down`, `drop-c`, `dadgad`, `open-g`, `open-d`, or notes like `"D2 A2 D3 G3 B3 E4"` |
-| `--capo N` | write frets relative to a capo |
-| `--onset-threshold`, `--frame-threshold` | raise to get fewer, more confident notes |
-| `--min-relative-velocity` | bleed/overtone filter (default 0.7, 0 disables) |
-| `--bpm` | override tempo detection |
-| `--subdivisions 2` | coarser 8th-note grid |
-| `--cookies-from-browser firefox` | pass browser cookies to yt-dlp if YouTube refuses the download |
-
-YouTube often blocks downloads from cloud/datacenter IPs (HTTP 403). From a home
-connection it normally works; otherwise try `--cookies-from-browser`, or download
-the audio yourself and pass the file.
-
-## Testing
-
-```bash
-pytest                                     # unit tests for tuning, grid, fingering, rendering
-python scripts/make_test_song.py /tmp/t     # 16 s synthetic song with a known guitar part
-musy /tmp/t/test_song.mp3 -o /tmp/out
-python scripts/evaluate.py /tmp/t/test_song_truth.json /tmp/out/test_song/notes.json
-```
-
-## Limitations
-
-- Demucs's guitar stem is the weakest of its six; leakage from keys and pads
-  shows up as extra notes. Expect a draft tab to correct by ear, not a finished one.
-- Strummed chords often lose some inner notes.
-- The tab shows onsets only (no note lengths, bends, slides or palm mutes), and
-  assumes 4/4 with beat 1 on the first tracked beat.
+`numpy<1.24` and TensorFlow, which don't install on current Python. Musy runs its
+bundled ONNX model through `onnxruntime`. With an NVIDIA GPU, install the CUDA
+build of torch instead of the CPU one: Best separation then takes about a minute per song.
 
 ## Web app
 
-**Try it in Google Colab (free, public link):**
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Yakami22/Musy/blob/main/musy_colab.ipynb)
-Run all cells, then open the `gradio.live` link the last cell prints.
-
-To run it locally:
-
 ```bash
-pip install -e ".[web]"
-musy-web                 # http://127.0.0.1:7860
+musy-web            # http://127.0.0.1:7860
 ```
 
-Upload a file or paste a link, pick tuning/capo/sensitivity, and get the tab,
-the separated guitar track and downloadable `tab.txt` / `guitar.mid` / `notes.json`.
-
-### Hosting on Hugging Face Spaces
-
-`space/` holds the Space config (Python 3.10, CPU torch, ffmpeg). To deploy with a
-Hugging Face write token in `HF_TOKEN`:
+## Command line
 
 ```bash
-python scripts/deploy_space.py <hf-user>/musy
+musy song.mp3                                  # Best separation, prints the tab
+musy song.mp3 --separation fast --start 30 --duration 20
+musy song.mp3 --tuning drop-d --capo 2
+musy guitar_only.wav --separation none         # already a solo guitar recording
 ```
+
+Each song gets a folder with `tab.txt`, `tab.alphatex`, `guitar.mid`,
+`notes.json` (notes, fingerings, beats, chords) and every stem.
+
+YouTube often blocks downloads from cloud servers (HTTP 403). From a home
+connection it normally works; otherwise try `--cookies-from-browser`, or upload the
+audio file.
+
+## Development
+
+```bash
+pytest
+python scripts/benchmark.py build <guitarset_dir> /tmp/bench   # needs GuitarSet annotation + audio_mono-mic
+python scripts/benchmark.py run   /tmp/bench /tmp/results
+python scripts/benchmark.py score /tmp/bench /tmp/results
+```
+
+The fingering prior in `musy/data/string_prior.json` holds note counts per
+(string, fret) from GuitarSet (Xi et al., ISMIR 2018, CC BY 4.0).

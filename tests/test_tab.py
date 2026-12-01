@@ -57,13 +57,33 @@ def test_unplayable_chord_drops_quietest_note():
     assert ev.pitches == [41] and ev.fingering == {0: 1}
 
 
-def test_melody_stays_in_one_position():
-    # A minor pentatonic run at the 5th position: A C D E G A
+def test_melody_has_no_big_hand_jumps():
+    # A minor pentatonic run: A C D E G A. The exact positions follow players' habits
+    # (learned prior), but consecutive fretted notes must stay within reach.
     pitches = [57, 60, 62, 64, 67, 69]
     evs = group_events([note(i / 2, p) for i, p in enumerate(pitches)], Grid(BEATS, BPM))
     evs = assign_fingerings(evs, STD)
     fretted = [f for e in evs for f in e.fingering.values() if f > 0]
-    assert max(fretted) - min(fretted) <= 4
+    assert all(abs(a - b) <= 5 for a, b in zip(fretted, fretted[1:]))
+
+
+def test_downbeat_phase_shifts_bars():
+    # beats every 0.5 s; the downbeat is the 2nd tracked beat -> a note on it is slot 0
+    g = Grid(BEATS, BPM, phase=1)
+    assert g.to_beat(0.5) == pytest.approx(0.0)
+    assert g.to_time(0.0) == pytest.approx(0.5)
+
+
+def test_alphatex_bars_and_chords():
+    from musy.chords import Chord
+    from musy.export import alphatex
+    text, evs, grid = tablature([note(0, 45), note(0, 52), note(1, 64, dur=0.2)], STD, BPM, BEATS)
+    tex, first_bar = alphatex(evs, STD, grid, title="t", chords=[Chord(0, 2, "Am")])
+    body = tex.split("\\ts 4 4", 1)[1]
+    assert first_bar == 0
+    assert 'ch "Am"' in tex
+    assert "(0.5 2.4).8 {d" in body       # A string open + D string 2nd fret, dotted 8th (0.4 s)
+    assert body.count("|") == 1             # one bar
 
 
 def test_capo_shifts_frets():
