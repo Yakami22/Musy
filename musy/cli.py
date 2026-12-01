@@ -54,6 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
     tb.add_argument("--tuning", default=d.tuning,
                     help=f"preset ({', '.join(TUNINGS)}) or notes low->high, e.g. 'D2 A2 D3 G3 B3 E4'")
     tb.add_argument("--capo", type=int, default=d.capo)
+    tb.add_argument("--position", choices=["auto", "open", "middle", "high"], default=d.position,
+                    help="where on the neck to finger the notes (auto lets Musy choose)")
     tb.add_argument("--max-fret", type=int, default=d.max_fret)
     tb.add_argument("--subdivisions", type=int, choices=[2, 4], default=d.subdivisions,
                     help="grid steps per beat (4 = 16th notes, 2 = 8th notes)")
@@ -73,7 +75,7 @@ def options_from_args(a: argparse.Namespace) -> Options:
         engine=a.engine, onset_threshold=a.onset_threshold, frame_threshold=a.frame_threshold,
         min_note_ms=a.min_note_ms, min_velocity=a.min_velocity,
         min_relative_velocity=a.min_relative_velocity, subdivisions=a.subdivisions,
-        measures_per_line=a.measures_per_line, bpm=a.bpm, stem=a.stem,
+        measures_per_line=a.measures_per_line, bpm=a.bpm, stem=a.stem, position=a.position,
         cookies_from_browser=a.cookies_from_browser,
     )
 

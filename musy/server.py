@@ -144,7 +144,7 @@ class Worker:
 def _slim(result: dict) -> dict:
     keep = ("title", "duration", "tempo", "beats_per_bar", "beat_source", "beats", "downbeat_phase",
             "first_bar", "tuning", "capo", "separation", "chords", "alphatex", "files", "elapsed",
-            "subdivisions", "tracks", "tuning_cents", "engine")
+            "subdivisions", "tracks", "tuning_cents", "engine", "position")
     out = {k: result[k] for k in keep if k in result}
     out["n_notes"] = len(result.get("notes", []))
     return out
@@ -293,6 +293,21 @@ def create_app() -> FastAPI:
         title = (job.result or {}).get("title", "musy")
         streamed = name == "mix.mp3" or name.startswith("track_")
         return FileResponse(path, filename=None if streamed else f"{title} - {name}")
+
+    @app.post("/api/jobs/{jid}/retab")
+    def retab_job(jid: str, position: str = Body("auto", embed=True),
+                  capo: int | None = Body(None, embed=True)) -> dict:
+        """Re-finger the tab (neck position / capo) from the saved notes: instant, no audio work."""
+        from .pipeline import retab
+        job = _done_job(jid)
+        if capo is not None and not 0 <= capo <= 12:
+            raise HTTPException(400, "capo must be between 0 and 12")
+        try:
+            r = retab(job.dir, position, capo)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        job.result.update({k: r[k] for k in ("alphatex", "first_bar", "position", "capo")})
+        return job.result
 
     @app.post("/api/jobs/{jid}/mix")
     def export_mix(jid: str, gains: dict[str, float] = Body(..., embed=True),

@@ -40,6 +40,7 @@ class Options:
     min_velocity: float = 0.15
     min_relative_velocity: float = 0.7
     subdivisions: int = 4
+    position: str = "auto"            # neck position for the fingering: auto | open | middle | high
     measures_per_line: int = 2
     bpm: float | None = None
     stem: str = "guitar"
@@ -139,12 +140,17 @@ def run(source: str, out_root: Path, opts: Options,
 
     # 6. tab + exports
     from .export import alphatex
-    from .tab import tablature
-    text, events, grid = tablature(
-        notes, tuning, rhythm.tempo, rhythm.beats, max_fret=opts.max_fret, capo=opts.capo,
-        subdivisions=opts.subdivisions, beats_per_measure=rhythm.beats_per_bar,
-        measures_per_line=opts.measures_per_line, title=title,
-        downbeat_phase=rhythm.downbeat_phase, chords=chords)
+    from .tab import POSITION_LOCK, set_position, tablature
+    with POSITION_LOCK:
+        set_position(opts.position)
+        try:
+            text, events, grid = tablature(
+                notes, tuning, rhythm.tempo, rhythm.beats, max_fret=opts.max_fret, capo=opts.capo,
+                subdivisions=opts.subdivisions, beats_per_measure=rhythm.beats_per_bar,
+                measures_per_line=opts.measures_per_line, title=title,
+                downbeat_phase=rhythm.downbeat_phase, chords=chords)
+        finally:
+            set_position("auto")
     tex, first_bar = alphatex(events, tuning, grid, title=title, chords=chords,
                               subdivisions=opts.subdivisions,
                               beats_per_bar=rhythm.beats_per_bar, capo=opts.capo)
@@ -174,6 +180,7 @@ def run(source: str, out_root: Path, opts: Options,
                     "frets": {str(s): f for s, f in sorted(e.fingering.items())}} for e in events],
         "event_times": [round(grid.to_time(e.slot / opts.subdivisions), 4) for e in events],
         "subdivisions": opts.subdivisions,
+        "position": opts.position,
         "alphatex": tex,
         "files": sorted(p.name for p in song_dir.glob("*") if p.is_file()),
         "stems": sorted(stems),
@@ -183,6 +190,45 @@ def run(source: str, out_root: Path, opts: Options,
     (song_dir / "notes.json").write_text(json.dumps(result, indent=1))
     rep("tab", 1)
     return result
+
+
+def retab(song_dir: Path, position: str | None = None, capo: int | None = None) -> dict:
+    """Re-finger an analysed song from its saved notes (no audio work): new neck
+    position and/or capo. Rewrites tab.txt / tab.alphatex / notes.json; returns the result."""
+    from .chords import Chord
+    from .export import alphatex
+    from .tab import POSITION_LOCK, POSITIONS, set_position, tablature
+    from .transcribe import Note
+
+    r = json.loads((song_dir / "notes.json").read_text())
+    position = position or r.get("position", "auto")
+    if position not in POSITIONS:
+        raise ValueError(f"position must be one of {', '.join(POSITIONS)}")
+    capo = r.get("capo", 0) if capo is None else capo
+    opts = r["options"]
+    tuning = parse_tuning(opts["tuning"])
+    notes = [Note(n["start"], n["end"], n["pitch"], n["velocity"]) for n in r["notes"]]
+    chords = [Chord(c["start"], c["end"], c["label"]) for c in r["chords"]]
+    with POSITION_LOCK:
+        set_position(position)
+        try:
+            text, events, grid = tablature(
+                notes, tuning, r["tempo"], np.array(r["beats"]), max_fret=opts["max_fret"], capo=capo,
+                subdivisions=r["subdivisions"], beats_per_measure=r["beats_per_bar"],
+                measures_per_line=opts["measures_per_line"], title=r["title"],
+                downbeat_phase=r["downbeat_phase"], chords=chords)
+        finally:
+            set_position("auto")
+    tex, first_bar = alphatex(events, tuning, grid, title=r["title"], chords=chords,
+                              subdivisions=r["subdivisions"], beats_per_bar=r["beats_per_bar"], capo=capo)
+    (song_dir / "tab.txt").write_text(text)
+    (song_dir / "tab.alphatex").write_text(tex)
+    r.update(position=position, capo=capo, alphatex=tex, first_bar=first_bar,
+             events=[{"slot": e.slot, "end_slot": e.end_slot, "pitches": e.pitches,
+                      "frets": {str(s): f for s, f in sorted(e.fingering.items())}} for e in events],
+             event_times=[round(grid.to_time(e.slot / r["subdivisions"]), 4) for e in events])
+    (song_dir / "notes.json").write_text(json.dumps(r, indent=1))
+    return r
 
 
 def _duration(path: Path) -> float:

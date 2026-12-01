@@ -207,6 +207,7 @@
     buildDownloads(r);
     buildChordLane(r);
     $("#t-dur").textContent = fmt(r.duration);
+    segSet($("#position"), r.position || "auto");
     show("result");
     buildMixer(r);
     setSource("stems");
@@ -331,6 +332,18 @@
       wrap.scrollTo({ left: Math.max(0, left - 80), behavior: "smooth" });
     }
   }
+  segInit($("#position"), async (pos) => {
+    try {
+      const res = await fetch(`api/jobs/${state.jobId}/retab`, { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position: pos }) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+      const r = await res.json();
+      Object.assign(state.result, { alphatex: r.alphatex, first_bar: r.first_bar, position: r.position });
+      renderScoreKeep();
+      fetch(fileUrl("tab.txt")).then((x) => x.text()).then((t) => ($("#tab-text").textContent = t)).catch(() => {});
+      toast({ auto: "Fingering: automatic", open: "Fingering: open position", middle: "Fingering: middle of the neck", high: "Fingering: high on the neck" }[pos]);
+    } catch (e) { toast("Couldn't re-finger: " + e.message); }
+  });
   segInit($("#layout"), () => state.api && renderScoreKeep());
   segInit($("#view-mode"), () => state.api && renderScoreKeep());
   function renderScoreKeep() { const t = currentTime(); renderScore(state.result.alphatex); state.synthTime = t; }
