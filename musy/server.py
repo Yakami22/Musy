@@ -97,7 +97,9 @@ class Worker:
                 job.stage, job.label, job.progress = stage, label, frac
 
             try:
-                result = run_pipeline(job.source, job.dir, job.options, progress, song_dir=job.dir)
+                is_upload = not job.source.startswith(("http://", "https://"))
+                result = run_pipeline(job.source, job.dir, job.options, progress, song_dir=job.dir,
+                                      title=job.name if is_upload else None)
                 _make_previews(job.dir)
                 result["files"] = sorted(p.name for p in job.dir.iterdir() if p.name in SAFE_FILES)
                 job.result = _slim(result)

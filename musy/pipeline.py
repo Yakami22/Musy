@@ -67,7 +67,7 @@ def slug(text: str) -> str:
 
 def run(source: str, out_root: Path, opts: Options,
         progress: Callable[[str, str, float], None] | None = None,
-        song_dir: Path | None = None) -> dict:
+        song_dir: Path | None = None, title: str | None = None) -> dict:
     """Process `source` (file path or URL). Writes outputs and returns the result dict."""
     t0 = time.time()
     rep = Reporter(progress)
@@ -76,12 +76,13 @@ def run(source: str, out_root: Path, opts: Options,
     # 1. input
     rep("load")
     if is_url(source):
-        src, title = download(source, out_root / "_downloads", opts.cookies_from_browser)
+        src, fetched = download(source, out_root / "_downloads", opts.cookies_from_browser)
+        title = title or fetched
     else:
         src = Path(source).expanduser()
         if not src.exists():
             raise FileNotFoundError(f"no such file: {src}")
-        title = src.stem
+        title = title or src.stem
     song_dir = song_dir or out_root / slug(title)
     song_dir.mkdir(parents=True, exist_ok=True)
     mix = to_wav(src, song_dir / "mix.wav", opts.start, opts.duration)

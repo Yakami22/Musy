@@ -46,7 +46,7 @@ def _load(paths: list[Path], sr: int) -> np.ndarray | None:
 
 
 def recognize(harmonic: list[Path], bass: Path | None, beats: np.ndarray, downbeat_phase: int = 0,
-              beats_per_bar: int = 4, switch_cost: float = 0.35) -> list[Chord]:
+              beats_per_bar: int = 4, switch_cost: float = 0.35, min_beats: float = 2.0) -> list[Chord]:
     import librosa
 
     sr, hop = 22050, 512
@@ -101,7 +101,38 @@ def recognize(harmonic: list[Path], bass: Path | None, beats: np.ndarray, downbe
             chords[-1].end = e
         else:
             chords.append(Chord(s, e, lab))
-    return [c for c in chords if c.end - c.start > 0.05]
+    period = float(np.median(np.diff(beats)))
+    return _merge_short([c for c in chords if c.end - c.start > 0.05], min_beats * period * 0.95)
+
+
+def _merge_short(chords: list[Chord], min_len: float) -> list[Chord]:
+    """Fold chords shorter than min_len into the longer neighbour (passing tones, horn lines)."""
+    chords = [Chord(c.start, c.end, c.label) for c in chords]
+    while True:
+        short = [i for i, c in enumerate(chords) if c.label != "N" and c.end - c.start < min_len]
+        if not short or len(chords) < 2:
+            break
+        i = min(short, key=lambda k: chords[k].end - chords[k].start)
+        prev = chords[i - 1] if i > 0 else None
+        nxt = chords[i + 1] if i + 1 < len(chords) else None
+        cand = [c for c in (prev, nxt) if c is not None and c.label != "N"]
+        if not cand:
+            chords[i].label = "N"
+            continue
+        target = max(cand, key=lambda c: c.end - c.start)
+        if target is prev:
+            prev.end = chords[i].end
+        else:
+            nxt.start = chords[i].start
+        chords.pop(i)
+        merged: list[Chord] = []
+        for c in chords:  # re-join neighbours that now share a label
+            if merged and merged[-1].label == c.label:
+                merged[-1].end = c.end
+            else:
+                merged.append(c)
+        chords = merged
+    return chords
 
 
 def chord_at(chords: list[Chord], t: float) -> str | None:
