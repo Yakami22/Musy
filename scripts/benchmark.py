@@ -4,6 +4,7 @@ GuitarSet: https://zenodo.org/records/3371780 (CC BY 4.0). Unzip `annotation.zip
 and `audio_mono-mic.zip` into one folder, then:
 
     python scripts/benchmark.py build  <guitarset_dir> <bench_dir>     # make the mixes
+    python scripts/benchmark.py build-egset <egset12_dir> <bench_dir>  # real pieces + official tabs
     python scripts/benchmark.py run    <bench_dir> <out_dir> [musy args...]
     python scripts/benchmark.py score  <bench_dir> <out_dir>
 
@@ -161,6 +162,27 @@ def build_mix(take: dict, guitar: np.ndarray, start: float) -> dict[str, np.ndar
     return {"guitar": g, "drums": drums, "bass": bass, "keys": keys, "horns": horns}
 
 
+def infer_harmony(ann: dict, tempo: float, length: float) -> dict:
+    """For data without chord/beat labels (EGSet12): a beat grid from the tempo and one
+    chord per bar guessed from the guitar's own notes (low notes weigh more)."""
+    period = 60.0 / tempo
+    beats = [(k * period, k % 4 + 1, k // 4 + 1) for k in range(int(length / period) + 1)]
+    chords = []
+    for b in range(int(length / (4 * period)) + 1):
+        t0, t1 = b * 4 * period, (b + 1) * 4 * period
+        w = np.zeros(12)
+        for n in ann["notes"]:
+            if t0 <= n["start"] < t1:
+                w[n["pitch"] % 12] += (n["end"] - n["start"]) * (2.0 if n["pitch"] < 52 else 1.0)
+        if w.sum() == 0:
+            continue
+        root = int(np.argmax(w))
+        minor = w[(root + 3) % 12] > w[(root + 4) % 12]
+        name = [k for k, v in PC.items() if v == root and len(k) <= 2 and "b" not in k][0]
+        chords.append((t0, 4 * period, f"{name}:{'min' if minor else 'maj'}"))
+    return {**ann, "beats": beats, "chords": chords}
+
+
 # ----------------------------------------------------------------------------- commands
 
 def cmd_build(gs: Path, bench: Path) -> None:
@@ -192,6 +214,40 @@ def cmd_build(gs: Path, bench: Path) -> None:
         }
         (d / "truth.json").write_text(json.dumps(truth))
         print(f"{name}: {len(truth['notes'])} notes")
+
+
+def cmd_build_egset(eg: Path, bench: Path) -> None:
+    """EGSet12: twelve real electric guitar pieces with official tabs (CC BY 4.0).
+    Writes <bench>/solo/<piece> (the recording itself) and <bench>/band/<piece> (with backing)."""
+    import soundfile as sf
+    import librosa
+
+    for name in sorted(p.stem for p in eg.glob("*.jams")):
+        j = json.loads((eg / f"{name}.jams").read_text())
+        ann = load_jams(eg / f"{name}.jams")
+        tempo = next((a["data"][0]["value"] for a in j["annotations"] if a["namespace"] == "tempo"), 120)
+        audio, sr = sf.read(str(eg / f"{name}.wav"))
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+        if sr != SR:
+            audio = librosa.resample(audio, orig_sr=sr, target_sr=SR)
+        length = len(audio) / SR
+        ann = infer_harmony(ann, float(tempo), length)
+        global SECONDS
+        SECONDS = length
+        parts = build_mix(ann, audio, 0.0)
+        truth = {"notes": ann["notes"], "chords": ann["chords"], "beats": ann["beats"], "tempo": tempo}
+        for kind, sig in (("solo", parts["guitar"]), ("band", sum(parts.values()))):
+            d = bench / kind / f"eg{name}"
+            d.mkdir(parents=True, exist_ok=True)
+            peak = np.abs(sig).max() * 1.05
+            sf.write(str(d / "guitar.wav"), parts["guitar"] / peak, SR)
+            sf.write(str(d / "mix.wav"), sig / peak, SR)
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(d / "mix.wav"), "-b:a", "192k",
+                            str(d / "mix.mp3")], check=True)
+            (d / "truth.json").write_text(json.dumps(truth))
+        bad = sum(1 for n in ann["notes"] if not 0 <= n["fret"] <= 24)
+        print(f"eg{name}: {len(ann['notes'])} notes, {tempo} BPM, {length:.0f}s, off-tuning frets: {bad}")
 
 
 def cmd_run(bench: Path, out: Path, extra: list[str]) -> None:
@@ -311,6 +367,8 @@ if __name__ == "__main__":
     cmd, *rest = sys.argv[1:]
     if cmd == "build":
         cmd_build(Path(rest[0]), Path(rest[1]))
+    elif cmd == "build-egset":
+        cmd_build_egset(Path(rest[0]), Path(rest[1]))
     elif cmd == "run":
         cmd_run(Path(rest[0]), Path(rest[1]), rest[2:])
     elif cmd == "score":

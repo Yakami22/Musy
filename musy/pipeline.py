@@ -33,8 +33,9 @@ class Options:
     max_fret: int = 22
     start: float | None = None
     duration: float | None = None
-    onset_threshold: float = 0.55
-    frame_threshold: float = 0.4
+    engine: str = "hrt"               # hrt (high-res guitar model) | basic-pitch
+    onset_threshold: float | None = None   # None = the engine's tuned default
+    frame_threshold: float | None = None
     min_note_ms: float = 80.0
     min_velocity: float = 0.15
     min_relative_velocity: float = 0.7
@@ -112,12 +113,21 @@ def run(source: str, out_root: Path, opts: Options,
     rep("rhythm", 1)
 
     # 4. transcription
-    from .transcribe import drop_quiet_simultaneous, transcribe
+    from .transcribe import drop_quiet_simultaneous, estimate_tuning, retuned_copy, transcribe
     low, high = min(tuning) + opts.capo, max(tuning) + opts.max_fret
-    notes = transcribe(stem_path, low, high, onset_threshold=opts.onset_threshold,
+    cents = estimate_tuning(stem_path)
+    source, factor = stem_path, 1.0
+    if abs(cents) > 15:  # off A440 (old recordings, bands tuned to each other): correct first
+        source = song_dir / "retuned.wav"
+        factor = retuned_copy(stem_path, cents, source)
+    notes = transcribe(source, low, high, engine=opts.engine, onset_threshold=opts.onset_threshold,
                        frame_threshold=opts.frame_threshold, min_note_ms=opts.min_note_ms,
                        min_velocity=opts.min_velocity)
-    notes = drop_quiet_simultaneous(notes, opts.min_relative_velocity)
+    if factor != 1.0:
+        for n in notes:
+            n.start, n.end = n.start / factor, n.end / factor
+    if opts.engine == "basic-pitch":  # the high-res model needs no bleed filter
+        notes = drop_quiet_simultaneous(notes, opts.min_relative_velocity)
     rep("transcribe", 1)
 
     # 5. chords: harmonic stems (no drums/vocals), bass for the root
@@ -155,6 +165,8 @@ def run(source: str, out_root: Path, opts: Options,
         "tuning": [midi_to_name(m) for m in tuning],
         "capo": opts.capo,
         "separation": opts.separation,
+        "engine": opts.engine,
+        "tuning_cents": round(cents, 1),
         "chords": [{"start": round(c.start, 3), "end": round(c.end, 3), "label": c.label} for c in chords],
         "notes": [{"start": round(n.start, 4), "end": round(n.end, 4), "pitch": n.pitch,
                    "name": midi_to_name(n.pitch), "velocity": round(n.velocity, 3)} for n in notes],
