@@ -3,3 +3,4 @@ __pycache__/
 build/
 output/
 .pytest_cache/
+.gradio/
