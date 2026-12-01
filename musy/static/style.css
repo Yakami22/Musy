@@ -195,6 +195,7 @@ select:focus, .adv input:focus { border-color: var(--accent); outline: none; }
   background: var(--surface-2); cursor: pointer; overflow: hidden; white-space: nowrap; transition: background .15s, color .15s;
 }
 .chord-seg:hover { color: var(--text); }
+.chord-seg.tight, .chord-seg.tight.on { color: transparent; }
 .chord-seg.on { background: rgba(245, 165, 36, .22); color: var(--accent); }
 .chord-lane .lane-head-line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text); pointer-events: none; }
 

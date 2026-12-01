@@ -263,7 +263,13 @@
     state.chords = chords;
     state.lastChord = -1;
     $(".chord-card").hidden = chords.length === 0;
+    requestAnimationFrame(fitChordLabels);
   }
+  function fitChordLabels() {
+    // hide names that don't fit their segment (they stay in the tooltip and the "now" chord)
+    for (const seg of $$(".chord-seg")) seg.classList.toggle("tight", seg.clientWidth < seg.textContent.length * 7 + 8);
+  }
+  window.addEventListener("resize", () => requestAnimationFrame(fitChordLabels));
   $("#chord-lane").addEventListener("click", (e) => {
     const seg = e.target.closest(".chord-seg");
     if (seg) seek(+seg.dataset.t);
@@ -314,8 +320,11 @@
   }
   function scrollToCursor() {
     const cur = document.querySelector("#score .at-cursor-bar"); const wrap = $("#score-wrap");
-    if (!cur || !cur.offsetParent) return;
-    const top = cur.offsetTop, h = cur.offsetHeight, left = cur.offsetLeft;
+    if (!cur) return;
+    // alphaTab positions the cursor with CSS transforms, so measure on screen
+    const cr = cur.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    if (!cr.height) return;
+    const top = cr.top - wr.top + wrap.scrollTop, h = cr.height, left = cr.left - wr.left + wrap.scrollLeft;
     if (top < wrap.scrollTop + 10 || top + h > wrap.scrollTop + wrap.clientHeight - 10) {
       wrap.scrollTo({ top: Math.max(0, top - 40), behavior: "smooth" });
     }
@@ -386,6 +395,7 @@
     } else {
       const a = audioFor(state.source); if (a) a.currentTime = t; syncCursor(t, true);
     }
+    if ($("#follow").checked) setTimeout(scrollToCursor, 60);
     updateTimeUI(t);
   }
   $("#play").addEventListener("click", () => (state.playing ? pause() : play()));
