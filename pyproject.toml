@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "musy"
+version = "0.1.0"
+description = "Turn an MP3 or YouTube link into guitar tabs: Demucs separation + basic-pitch transcription"
+readme = "README.md"
+requires-python = ">=3.10"
+# NOTE: basic-pitch itself is installed separately with --no-deps (see README):
+# its published metadata pins numpy<1.24 / TensorFlow, which don't install on
+# modern Python, while its bundled ONNX model only needs onnxruntime.
+dependencies = [
+    "demucs>=4.1",
+    "torch",
+    "numpy",
+    "scipy",
+    "librosa",
+    "onnxruntime",
+    "pretty_midi",
+    "mir_eval",
+    "resampy",
+    "yt-dlp[default]",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+musy = "musy.cli:main"
+
+[tool.setuptools]
+packages = ["musy"]
