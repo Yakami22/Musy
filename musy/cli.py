@@ -3,20 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import json
-import re
 import sys
-import time
 from pathlib import Path
 
 from . import __version__
-from .fetch import download, is_url, to_wav
-from .separate import DEFAULT_MODEL
-from .tab import TUNINGS, midi_to_name, parse_tuning, tablature
-
-
-def _slug(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_")[:80] or "song"
+from .pipeline import Options, run as run_pipeline, slug
+from .tab import TUNINGS
 
 
 def _log(msg: str) -> None:
@@ -24,6 +16,7 @@ def _log(msg: str) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    d = Options()
     p = argparse.ArgumentParser(
         prog="musy",
         description="Separate a song with Demucs and turn its guitar stem into tablature.",
@@ -35,36 +28,33 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--duration", type=float, help="only process this many seconds")
 
     g = p.add_argument_group("separation")
-    g.add_argument("--model", default=DEFAULT_MODEL,
-                   help=f"Demucs model (default {DEFAULT_MODEL}, the one with a guitar stem)")
-    g.add_argument("--stem", default="guitar", help="stem to transcribe (default guitar)")
-    g.add_argument("--shifts", type=int, default=1,
-                   help="Demucs random-shift passes; more = slightly better, slower")
-    g.add_argument("--no-separate", action="store_true",
-                   help="skip Demucs and transcribe the input directly (e.g. a solo guitar take)")
+    g.add_argument("--separation", choices=["best", "fast", "none"], default=d.separation,
+                   help="best: htdemucs_ft then htdemucs_6s (cleaner, ~6x slower); "
+                        "fast: htdemucs_6s only; none: transcribe the input as-is")
+    g.add_argument("--no-separate", action="store_true", help="same as --separation none")
+    g.add_argument("--stem", default=d.stem, help="stem to transcribe (default guitar)")
 
     t = p.add_argument_group("transcription")
-    t.add_argument("--onset-threshold", type=float, default=0.5,
+    t.add_argument("--onset-threshold", type=float, default=d.onset_threshold,
                    help="basic-pitch onset confidence (higher = fewer notes)")
-    t.add_argument("--frame-threshold", type=float, default=0.3,
+    t.add_argument("--frame-threshold", type=float, default=d.frame_threshold,
                    help="basic-pitch frame confidence (higher = fewer notes)")
-    t.add_argument("--min-note-ms", type=float, default=80.0, help="drop notes shorter than this")
-    t.add_argument("--min-velocity", type=float, default=0.15,
+    t.add_argument("--min-note-ms", type=float, default=d.min_note_ms, help="drop shorter notes")
+    t.add_argument("--min-velocity", type=float, default=d.min_velocity,
                    help="drop notes quieter than this (0..1)")
-    t.add_argument("--min-relative-velocity", type=float, default=0.7,
+    t.add_argument("--min-relative-velocity", type=float, default=d.min_relative_velocity,
                    help="drop notes quieter than this fraction of the loudest note starting at "
                         "the same moment (removes stem bleed/overtones; 0 disables)")
     t.add_argument("--bpm", type=float, help="override detected tempo (assumes beat 1 at t=0)")
 
     tb = p.add_argument_group("tab")
-    tb.add_argument("--tuning", default="standard",
+    tb.add_argument("--tuning", default=d.tuning,
                     help=f"preset ({', '.join(TUNINGS)}) or notes low->high, e.g. 'D2 A2 D3 G3 B3 E4'")
-    tb.add_argument("--capo", type=int, default=0)
-    tb.add_argument("--max-fret", type=int, default=22)
-    tb.add_argument("--subdivisions", type=int, default=4,
+    tb.add_argument("--capo", type=int, default=d.capo)
+    tb.add_argument("--max-fret", type=int, default=d.max_fret)
+    tb.add_argument("--subdivisions", type=int, choices=[2, 4], default=d.subdivisions,
                     help="grid steps per beat (4 = 16th notes, 2 = 8th notes)")
-    tb.add_argument("--beats-per-measure", type=int, default=4)
-    tb.add_argument("--measures-per-line", type=int, default=2)
+    tb.add_argument("--measures-per-line", type=int, default=d.measures_per_line)
 
     p.add_argument("--cookies-from-browser", metavar="BROWSER",
                    help="pass browser cookies to yt-dlp (helps when YouTube blocks the download)")
@@ -73,94 +63,36 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def run(args: argparse.Namespace) -> Path:
-    import numpy as np
-
-    t_start = time.time()
-    tuning = parse_tuning(args.tuning)
-
-    # 1. resolve input
-    if is_url(args.source):
-        tmp = args.out / "_downloads"
-        _log(f"downloading {args.source}")
-        src, title = download(args.source, tmp, args.cookies_from_browser)
-    else:
-        src = Path(args.source).expanduser()
-        if not src.exists():
-            raise SystemExit(f"error: no such file: {src}")
-        title = src.stem
-    song_dir = args.out / _slug(title)
-    song_dir.mkdir(parents=True, exist_ok=True)
-    mix = to_wav(src, song_dir / "mix.wav", args.start, args.duration)
-    _log(f"input: {title} -> {mix}")
-
-    # 2. separate
-    if args.no_separate:
-        stem_path = mix
-    else:
-        from .separate import separate
-        _log(f"separating with Demucs ({args.model}); this is the slow step on CPU")
-        stems = separate(mix, song_dir / "stems", model=args.model, shifts=args.shifts)
-        if args.stem not in stems:
-            raise SystemExit(f"error: model {args.model} has no '{args.stem}' stem "
-                             f"(available: {', '.join(stems)})")
-        stem_path = stems[args.stem]
-        _log("stems: " + ", ".join(str(p) for p in stems.values()))
-
-    # 3. transcribe + beats
-    from .transcribe import drop_quiet_simultaneous, track_beats, transcribe
-    low = min(tuning) + args.capo
-    high = max(tuning) + args.max_fret
-    _log(f"transcribing {stem_path.name} (range {midi_to_name(low)}..{midi_to_name(high)})")
-    notes = transcribe(stem_path, low, high, onset_threshold=args.onset_threshold,
-                       frame_threshold=args.frame_threshold, min_note_ms=args.min_note_ms,
-                       min_velocity=args.min_velocity)
-    notes = drop_quiet_simultaneous(notes, args.min_relative_velocity)
-    if args.bpm:
-        tempo = args.bpm
-        length = max((n.end for n in notes), default=0.0) + 4 * 60 / tempo
-        beats = np.arange(0.0, length, 60.0 / tempo)
-    else:
-        tempo, beats = track_beats(mix)  # the full mix has the drums -> steadier beats
-    _log(f"{len(notes)} notes, tempo ~{tempo:.1f} BPM")
-
-    # 4. tab
-    text, events, _ = tablature(
-        notes, tuning, tempo, beats, max_fret=args.max_fret, capo=args.capo,
-        subdivisions=args.subdivisions, beats_per_measure=args.beats_per_measure,
-        measures_per_line=args.measures_per_line, title=title,
+def options_from_args(a: argparse.Namespace) -> Options:
+    return Options(
+        separation="none" if a.no_separate else a.separation, tuning=a.tuning, capo=a.capo,
+        max_fret=a.max_fret, start=a.start, duration=a.duration,
+        onset_threshold=a.onset_threshold, frame_threshold=a.frame_threshold,
+        min_note_ms=a.min_note_ms, min_velocity=a.min_velocity,
+        min_relative_velocity=a.min_relative_velocity, subdivisions=a.subdivisions,
+        measures_per_line=a.measures_per_line, bpm=a.bpm, stem=a.stem,
+        cookies_from_browser=a.cookies_from_browser,
     )
-    (song_dir / "tab.txt").write_text(text)
-    _write_midi(notes, tempo, song_dir / f"{args.stem}.mid")
-    (song_dir / "notes.json").write_text(json.dumps({
-        "title": title, "tempo": tempo, "tuning": [midi_to_name(m) for m in tuning],
-        "capo": args.capo,
-        "notes": [{"start": round(n.start, 4), "end": round(n.end, 4), "pitch": n.pitch,
-                   "name": midi_to_name(n.pitch), "velocity": round(n.velocity, 3)} for n in notes],
-        "events": [{"slot": e.slot, "pitches": e.pitches,
-                    "frets": {str(s): f for s, f in sorted(e.fingering.items())}} for e in events],
-    }, indent=1))
-
-    if not args.quiet:
-        print(text)
-    _log(f"done in {time.time() - t_start:.0f}s -> {song_dir}/tab.txt")
-    return song_dir
-
-
-def _write_midi(notes, tempo: float, path: Path) -> None:
-    import pretty_midi
-
-    pm = pretty_midi.PrettyMIDI(initial_tempo=tempo)
-    inst = pretty_midi.Instrument(program=pretty_midi.instrument_name_to_program("Electric Guitar (clean)"))
-    for n in notes:
-        inst.notes.append(pretty_midi.Note(velocity=int(30 + 97 * min(n.velocity, 1.0)),
-                                           pitch=n.pitch, start=n.start, end=max(n.end, n.start + 0.05)))
-    pm.instruments.append(inst)
-    pm.write(str(path))
 
 
 def main(argv: list[str] | None = None) -> None:
-    run(build_parser().parse_args(argv))
+    args = build_parser().parse_args(argv)
+    last = {"stage": None}
+
+    def progress(stage: str, label: str, frac: float) -> None:
+        if stage != last["stage"]:
+            last["stage"] = stage
+            _log(f"{label}…")
+
+    try:
+        result = run_pipeline(args.source, args.out, options_from_args(args), progress)
+    except (FileNotFoundError, ValueError) as e:
+        raise SystemExit(f"error: {e}")
+    song_dir = args.out / slug(result["title"])
+    if not args.quiet:
+        print((song_dir / "tab.txt").read_text())
+    _log(f"{len(result['notes'])} notes, {len(result['chords'])} chord segments, "
+         f"~{result['tempo']:.0f} BPM; done in {result['elapsed']:.0f}s -> {song_dir}")
 
 
 if __name__ == "__main__":

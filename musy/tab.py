@@ -61,6 +61,7 @@ class Grid:
     """Maps time <-> fractional beat index using tracked beat times."""
     beats: np.ndarray
     tempo: float
+    phase: int = 0  # index of a beat that is a downbeat; beat 0 of the grid is placed there
 
     def __post_init__(self):
         b = np.asarray(self.beats, dtype=float)
@@ -72,14 +73,18 @@ class Grid:
         self.period = float(np.median(np.diff(b)))
 
     def to_beat(self, t: float) -> float:
+        """Fractional beat index of time t, counted from the downbeat at `phase`."""
         b = self.beats
         if t < b[0]:
-            return (t - b[0]) / self.period
-        if t > b[-1]:
-            return len(b) - 1 + (t - b[-1]) / self.period
-        return float(np.interp(t, b, np.arange(len(b))))
+            raw = (t - b[0]) / self.period
+        elif t > b[-1]:
+            raw = len(b) - 1 + (t - b[-1]) / self.period
+        else:
+            raw = float(np.interp(t, b, np.arange(len(b))))
+        return raw - self.phase
 
     def to_time(self, beat: float) -> float:
+        beat = beat + self.phase
         b = self.beats
         if beat < 0:
             return b[0] + beat * self.period
@@ -94,20 +99,25 @@ class Event:
     pitches: list[int]
     velocities: list[float]
     fingering: dict[int, int] = field(default_factory=dict)  # string index -> fret
+    end_slot: int = 0             # where the longest note of the event ends (grid slots)
 
 
 def group_events(notes: list[Note], grid: Grid, subdivisions: int = 4,
                  max_notes: int = 6) -> list[Event]:
     by_slot: dict[int, dict[int, float]] = {}
+    ends: dict[int, int] = {}
     for n in notes:
         slot = int(round(grid.to_beat(n.start) * subdivisions))
+        end = max(slot + 1, int(round(grid.to_beat(n.end) * subdivisions)))
         bucket = by_slot.setdefault(slot, {})
         bucket[n.pitch] = max(bucket.get(n.pitch, 0.0), n.velocity)
+        ends[slot] = max(ends.get(slot, 0), end)
     events = []
     for slot in sorted(by_slot):
         loudest = sorted(by_slot[slot].items(), key=lambda kv: -kv[1])[:max_notes]
         loudest.sort()
-        events.append(Event(slot, [p for p, _ in loudest], [v for _, v in loudest]))
+        events.append(Event(slot, [p for p, _ in loudest], [v for _, v in loudest],
+                            end_slot=ends[slot]))
     return events
 
 
@@ -131,14 +141,66 @@ def _candidates(pitches: list[int], tuning: list[int], max_fret: int, max_span: 
     return out
 
 
-def _static_cost(f: dict[int, int]) -> float:
+# Fingering cost weights (tuned on GuitarSet string annotations, see scripts/benchmark.py)
+COST = {
+    "span": 1.0,        # per fret of stretch inside a shape
+    "position": 0.04,   # per fret of average hand position (prefer lower positions)
+    "high": 0.15,       # extra per fret above the 12th
+    "open": 0.0,        # bonus (negative cost) per open string
+    "skip": 0.5,        # per unused string inside a chord shape (non-adjacent strings)
+    "jump": 1.0,        # per fret the hand moves between events
+    "big_jump": 2.0,    # extra when the hand moves more than 4 frets
+    "gap": 0.5,         # how much a longer gap discounts movement cost
+    "string_move": 0.0, # per string the (single-note) line moves across
+    "open_far": 0.25,    # per fret above the 4th when switching between open strings and a fretted shape
+    "prior": 2.0,       # weight of the learned P(string | pitch) prior (-log prob)
+}
+
+# Learned from GuitarSet: how often a pitch is played on each string. Keyed by
+# (standard-tuning pitch, string) so it also applies to other tunings and capo
+# positions by fret. Holds -log P(string | pitch).
+STANDARD = [40, 45, 50, 55, 59, 64]
+STRING_PRIOR: dict[tuple[int, int], float] = {}
+
+
+def load_prior(counts: dict[tuple[int, int], int], smoothing: float = 1.0) -> None:
+    """counts[(pitch, string)] in standard tuning -> STRING_PRIOR."""
+    STRING_PRIOR.clear()
+    by_pitch: dict[int, float] = {}
+    for (p, _), c in counts.items():
+        by_pitch[p] = by_pitch.get(p, 0.0) + c
+    for (p, s), c in counts.items():
+        STRING_PRIOR[(p, s)] = -float(np.log((c + smoothing) / (by_pitch[p] + 6 * smoothing)))
+
+
+def _load_default_prior() -> None:
+    import json
+    from pathlib import Path
+    path = Path(__file__).parent / "data" / "string_prior.json"
+    if path.exists():
+        rows = json.loads(path.read_text())["counts"]
+        load_prior({(STANDARD[s] + f, s): c for s, f, c in rows})
+
+
+_load_default_prior()
+
+
+def _static_cost(f: dict[int, int], tuning: list[int] | None = None) -> float:
     fretted = [fr for fr in f.values() if fr > 0]
+    opens = len(f) - len(fretted)
+    cost = -COST["open"] * opens
+    if COST["prior"] and STRING_PRIOR and tuning is not None and len(tuning) == 6:
+        # look up by (string, fret) as if in standard tuning: habits are about hand shapes
+        cost += COST["prior"] * sum(STRING_PRIOR.get((STANDARD[s] + fr, s), 6.0)
+                                    for s, fr in f.items()) / len(f)
+    if len(f) > 1:
+        strings = sorted(f)
+        cost += COST["skip"] * (strings[-1] - strings[0] + 1 - len(strings))
     if not fretted:
-        return 0.0
+        return cost
     span = max(fretted) - min(fretted)
     high = sum(max(0, fr - 12) for fr in fretted)
-    # mild preference for lower positions, stronger for compact shapes
-    return 0.5 * span + 0.04 * float(np.mean(fretted)) + 0.15 * high
+    return cost + COST["span"] * span + COST["position"] * float(np.mean(fretted)) + COST["high"] * high
 
 
 def _hand(f: dict[int, int]) -> float | None:
@@ -147,13 +209,18 @@ def _hand(f: dict[int, int]) -> float | None:
 
 
 def _transition_cost(a: dict[int, int], b: dict[int, int], gap_beats: float) -> float:
+    cost = 0.0
+    if COST["string_move"] and len(a) == 1 and len(b) == 1:
+        cost += COST["string_move"] * abs(next(iter(a)) - next(iter(b)))
     ha, hb = _hand(a), _hand(b)
-    if ha is None or hb is None:
-        return 0.0
-    jump = abs(ha - hb)
-    cost = jump + (2.0 if jump > 4 else 0.0)
+    if ha is not None and hb is not None:
+        jump = abs(ha - hb)
+        cost += COST["jump"] * jump + (COST["big_jump"] if jump > 4 else 0.0)
+    elif (ha is None) != (hb is None):
+        # an open-string-only shape next to a fretted one: easy near the nut, awkward up the neck
+        cost += COST["open_far"] * max(0.0, (ha if ha is not None else hb) - 4)
     # more time between notes makes a position shift easier
-    return cost / (1.0 + 0.5 * max(gap_beats, 0.0))
+    return cost / (1.0 + COST["gap"] * max(gap_beats, 0.0))
 
 
 def assign_fingerings(events: list[Event], tuning: list[int], max_fret: int = 22,
@@ -176,14 +243,14 @@ def assign_fingerings(events: list[Event], tuning: list[int], max_fret: int = 22
         if not options:
             continue
         ev.pitches, ev.velocities = pitches, vels
-        options.sort(key=_static_cost)
+        options.sort(key=lambda f: _static_cost(f, tuning))
         cands.append(options[:max_candidates])
         kept.append(ev)
 
     if not kept:
         return []
 
-    costs = [np.array([_static_cost(f) for f in cands[0]])]
+    costs = [np.array([_static_cost(f, tuning) for f in cands[0]])]
     back: list[np.ndarray] = []
     for i in range(1, len(kept)):
         gap = (kept[i].slot - kept[i - 1].slot) / subdivisions
@@ -191,7 +258,7 @@ def assign_fingerings(events: list[Event], tuning: list[int], max_fret: int = 22
         trans = np.array([[_transition_cost(p, c, gap) for p in prev] for c in cur])
         total = trans + costs[-1][None, :]
         back.append(np.argmin(total, axis=1))
-        static = np.array([_static_cost(c) for c in cur])
+        static = np.array([_static_cost(c, tuning) for c in cur])
         costs.append(total.min(axis=1) + static)
 
     j = int(np.argmin(costs[-1]))
@@ -217,13 +284,17 @@ def string_labels(tuning: list[int]) -> list[str]:
 def render_tab(events: list[Event], tuning: list[int], grid: Grid, *,
                subdivisions: int = 4, beats_per_measure: int = 4,
                measures_per_line: int = 2, title: str | None = None,
-               capo: int = 0) -> str:
+               capo: int = 0, chords: list | None = None) -> str:
     labels = string_labels(tuning)
     lines: list[str] = []
     if title:
         lines += [title, "=" * len(title)]
     lines.append("Tuning: " + " ".join(midi_to_name(m) for m in tuning) + " (low to high)")
     lines.append(f"Tempo: ~{grid.tempo:.0f} BPM, {beats_per_measure}/4, one column = 1/{4 * subdivisions} note")
+    chord_slots: dict[int, str] = {}
+    for c in chords or []:
+        if c.label != "N":
+            chord_slots.setdefault(int(round(grid.to_beat(c.start) * subdivisions)), c.label)
     if capo:
         lines.append(f"Capo: fret {capo} (frets below are relative to the capo)")
     lines.append("")
@@ -243,14 +314,21 @@ def render_tab(events: list[Event], tuning: list[int], grid: Grid, *,
         mins, secs = divmod(max(t0, 0.0), 60)
         lines.append(f"[{int(mins)}:{secs:04.1f}]  bar {sys_start - first_measure + 1}")
         rows = [labels[s] + "|" for s in range(len(tuning))]
+        chord_row: list[str] = []
         for m in sys_measures:
             for slot in range(m * slots_per_measure, (m + 1) * slots_per_measure):
+                name = chord_slots.get(slot)
+                col = len(rows[0])
+                if name and len("".join(chord_row)) <= col:
+                    chord_row.append(" " * (col - len("".join(chord_row))) + name + " ")
                 ev = at.get(slot)
                 for s in range(len(tuning)):
                     fret = ev.fingering.get(s) if ev else None
                     cell = "-" * width if fret is None else ("-" + str(fret)).ljust(width, "-")
                     rows[s] += cell
             rows = [r + "-|" for r in rows]
+        if chord_slots:
+            lines.append("".join(chord_row).rstrip())
         lines += reversed(rows)  # high string on top
         lines.append("")
     return "\n".join(lines)
@@ -259,9 +337,10 @@ def render_tab(events: list[Event], tuning: list[int], grid: Grid, *,
 def tablature(notes: list[Note], tuning: list[int], tempo: float, beats: np.ndarray, *,
               max_fret: int = 22, capo: int = 0, subdivisions: int = 4,
               beats_per_measure: int = 4, measures_per_line: int = 2,
-              title: str | None = None) -> tuple[str, list[Event], Grid]:
+              title: str | None = None, downbeat_phase: int = 0,
+              chords: list | None = None) -> tuple[str, list[Event], Grid]:
     """Full notes -> tab text pipeline."""
-    grid = Grid(np.asarray(beats, dtype=float), tempo)
+    grid = Grid(np.asarray(beats, dtype=float), tempo, downbeat_phase)
     # with a capo the open strings sound `capo` semitones higher and frets count from the capo
     effective = [o + capo for o in tuning]
     events = group_events(notes, grid, subdivisions, max_notes=len(tuning))
@@ -269,5 +348,6 @@ def tablature(notes: list[Note], tuning: list[int], tempo: float, beats: np.ndar
                                subdivisions=subdivisions)
     text = render_tab(events, tuning, grid, subdivisions=subdivisions,
                       beats_per_measure=beats_per_measure,
-                      measures_per_line=measures_per_line, title=title, capo=capo)
+                      measures_per_line=measures_per_line, title=title, capo=capo,
+                      chords=chords)
     return text, events, grid

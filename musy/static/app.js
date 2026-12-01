@@ -1,0 +1,473 @@
+/* Musy web UI: upload -> job progress -> synced notation/tab player. No build step. */
+(() => {
+  "use strict";
+
+  const AT_CDN = "https://cdn.jsdelivr.net/npm/@coderline/alphatab@1.9.0/dist/";
+  const TICKS = 960; // alphaTab ticks per quarter note
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => [...document.querySelectorAll(s)];
+
+  const state = {
+    config: null, file: null, jobId: null, result: null, grid: null,
+    api: null, scoreReady: false, source: "mix", audios: {}, playing: false,
+    synthTime: 0, peaks: null, zoom: 1, raf: 0, lastChord: -1,
+  };
+
+  /* ------------------------------------------------------------------ utils */
+  const fmt = (t) => {
+    if (!isFinite(t) || t < 0) t = 0;
+    const m = Math.floor(t / 60), s = Math.floor(t % 60);
+    return `${m}:${String(s).padStart(2, "0")}`;
+  };
+  const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0.5; };
+  const fileUrl = (name) => `api/jobs/${state.jobId}/files/${encodeURIComponent(name)}`;
+  let toastTimer = 0;
+  function toast(msg) {
+    const el = $("#toast"); el.textContent = msg; el.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => (el.hidden = true), 2600);
+  }
+  function show(view) {
+    for (const v of ["upload", "progress", "result"]) $(`#view-${v}`).hidden = v !== view;
+    $("#player").hidden = view !== "result";
+    document.body.classList.toggle("has-player", view === "result");
+    window.scrollTo({ top: 0 });
+  }
+  function segInit(el, onChange) {
+    el.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-v]"); if (!b) return;
+      for (const x of el.querySelectorAll("button")) x.setAttribute("aria-checked", String(x === b));
+      onChange && onChange(b.dataset.v);
+    });
+  }
+  const segValue = (el) => el.querySelector('[aria-checked="true"]').dataset.v;
+  function segSet(el, v) { for (const x of el.querySelectorAll("button")) x.setAttribute("aria-checked", String(x.dataset.v === v)); }
+
+  /* ------------------------------------------------------------------ beat grid (mirrors musy.tab.Grid) */
+  function makeGrid(beats, phase) {
+    const b = beats.length >= 2 ? beats : [0, 0.5];
+    const period = median(b.slice(1).map((x, i) => x - b[i]));
+    const n = b.length;
+    function rawBeat(t) {
+      if (t <= b[0]) return (t - b[0]) / period;
+      if (t >= b[n - 1]) return n - 1 + (t - b[n - 1]) / period;
+      let lo = 0, hi = n - 1;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (b[mid] <= t) lo = mid; else hi = mid; }
+      return lo + (t - b[lo]) / (b[hi] - b[lo]);
+    }
+    function rawTime(x) {
+      if (x <= 0) return b[0] + x * period;
+      if (x >= n - 1) return b[n - 1] + (x - (n - 1)) * period;
+      const i = Math.floor(x); return b[i] + (x - i) * (b[i + 1] - b[i]);
+    }
+    return { toBeat: (t) => rawBeat(t) - phase, toTime: (x) => rawTime(x + phase), period };
+  }
+  const tickFromTime = (t) => {
+    const r = state.result; return Math.max(0, (state.grid.toBeat(t) - r.first_bar * r.beats_per_bar) * TICKS);
+  };
+  const timeFromTick = (tick) => {
+    const r = state.result; return state.grid.toTime(tick / TICKS + r.first_bar * r.beats_per_bar);
+  };
+
+  /* ------------------------------------------------------------------ upload view */
+  async function loadConfig() {
+    try {
+      state.config = await (await fetch("api/config")).json();
+    } catch { state.config = { tunings: ["standard"], gpu: false, stages: [], example: false }; }
+    const sel = $("#tuning");
+    const pretty = { standard: "Standard (EADGBE)", "drop-d": "Drop D", "half-down": "Half step down",
+      "full-down": "Whole step down", "drop-c": "Drop C", dadgad: "DADGAD", "open-g": "Open G", "open-d": "Open D" };
+    sel.innerHTML = state.config.tunings.map((t) => `<option value="${t}">${pretty[t] || t}</option>`).join("");
+    $("#demo").hidden = !state.config.example;
+    const hw = $("#hw"); hw.hidden = false;
+    hw.textContent = state.config.gpu ? "GPU" : "CPU";
+    hw.classList.toggle("gpu", !!state.config.gpu);
+    hw.title = state.config.gpu ? "Running on a GPU: separation is fast" : "Running on CPU: Best quality takes a few minutes per song";
+    updateSpeedNote();
+  }
+  function updateSpeedNote() {
+    const q = segValue($("#quality"));
+    const gpu = state.config && state.config.gpu;
+    $("#speed-note").textContent = q === "best"
+      ? (gpu ? "Best: two-model separation, about 1 minute per song on this GPU."
+             : "Best: two-model separation for the cleanest guitar. On CPU, allow ~2–3 minutes per minute of audio.")
+      : "Fast: single-model separation, about 3× quicker, a bit more bleed from other instruments.";
+  }
+
+  function setFile(f) {
+    state.file = f;
+    const drop = $("#drop");
+    drop.classList.toggle("has-file", !!f);
+    $("#drop-title").textContent = f ? f.name : "Drop an audio file here";
+    $("#drop-sub").textContent = f ? `${(f.size / 1048576).toFixed(1)} MB · click to change` : "or click to browse · MP3, WAV, M4A, FLAC";
+    if (f) $("#url").value = "";
+  }
+  function initUpload() {
+    const drop = $("#drop"), input = $("#file");
+    input.addEventListener("change", () => input.files[0] && setFile(input.files[0]));
+    drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } });
+    for (const ev of ["dragenter", "dragover"]) drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); });
+    for (const ev of ["dragleave", "drop"]) drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); });
+    drop.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) setFile(f); });
+    $("#url").addEventListener("input", () => { if ($("#url").value.trim()) setFile(null); });
+    segInit($("#quality"), updateSpeedNote);
+    $(".stepper").addEventListener("click", (e) => {
+      const d = +((e.target.closest("button") || {}).dataset || {}).d || 0;
+      const o = $("#capo"); o.value = Math.max(0, Math.min(12, +o.value + d)); o.textContent = o.value;
+    });
+    $("#form").addEventListener("submit", (e) => { e.preventDefault(); submit(false); });
+    $("#demo").addEventListener("click", () => submit(true));
+  }
+
+  async function submit(example) {
+    const err = $("#form-error"); err.hidden = true;
+    const url = $("#url").value.trim();
+    if (!example && !state.file && !url) { err.textContent = "Choose an audio file or paste a link first."; err.hidden = false; return; }
+    const fd = new FormData();
+    if (example) fd.append("example", "true");
+    else if (state.file) fd.append("file", state.file);
+    else fd.append("url", url);
+    fd.append("separation", $("#nosep").checked ? "none" : segValue($("#quality")));
+    fd.append("tuning", $("#tuning").value);
+    fd.append("capo", $("#capo").textContent);
+    fd.append("start", $("#start").value || "0");
+    fd.append("duration", $("#duration").value || "0");
+    fd.append("subdivisions", $("#grid").value);
+    const go = $("#go"); go.disabled = true; go.lastChild.textContent = " Uploading…";
+    try {
+      const res = await fetch("api/jobs", { method: "POST", body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Upload failed (${res.status})`);
+      startJob(data.id, example ? "Demo song" : (state.file ? state.file.name.replace(/\.[^.]+$/, "") : url));
+    } catch (e) {
+      err.textContent = e.message; err.hidden = false;
+    } finally { go.disabled = false; go.lastChild.textContent = " Generate tab"; }
+  }
+
+  /* ------------------------------------------------------------------ progress view */
+  let pollTimer = 0, tickTimer = 0;
+  function startJob(id, name) {
+    state.jobId = id;
+    history.replaceState(null, "", `#job=${id}`);
+    $("#p-title").textContent = name || "Your song";
+    const stages = (state.config && state.config.stages) || [];
+    $("#stages").innerHTML = stages.map((s) => `<li data-id="${s.id}">${s.label}</li>`).join("");
+    setProgress(0);
+    show("progress");
+    poll();
+  }
+  function setProgress(p) {
+    const c = 2 * Math.PI * 52;
+    $("#ring").style.strokeDasharray = c;
+    $("#ring").style.strokeDashoffset = c * (1 - p);
+    $("#p-pct").textContent = Math.round(p * 100);
+  }
+  async function poll() {
+    clearTimeout(pollTimer);
+    let job;
+    try {
+      const res = await fetch(`api/jobs/${state.jobId}`);
+      if (res.status === 404) { history.replaceState(null, "", "#"); show("upload"); toast("That result has expired."); return; }
+      job = await res.json();
+    } catch { pollTimer = setTimeout(poll, 2000); return; }
+    if (job.name && job.name.startsWith("upload")) job.name = $("#p-title").textContent;
+    $("#p-queue").textContent = job.status === "queued" ? `Queued · position ${job.queue_position || 1}` : "Working on";
+    setProgress(job.progress || 0);
+    const ids = $$("#stages li").map((li) => li.dataset.id);
+    const cur = ids.indexOf(job.stage);
+    $$("#stages li").forEach((li, i) => {
+      li.className = job.status === "done" || i < cur ? "done" : i === cur && job.status === "running" ? "active" : "";
+    });
+    $("#p-hint").textContent = job.stage === "separate" ? "separation is the slow part" : job.label || "";
+    clearInterval(tickTimer);
+    let el = job.elapsed || 0; $("#p-elapsed").textContent = fmt(el);
+    if (job.status === "running") tickTimer = setInterval(() => ($("#p-elapsed").textContent = fmt(++el)), 1000);
+    if (job.status === "done") { clearInterval(tickTimer); showResult(job.result); return; }
+    if (job.status === "error") {
+      clearInterval(tickTimer); history.replaceState(null, "", "#"); show("upload");
+      const err = $("#form-error"); err.textContent = job.error || "Something went wrong."; err.hidden = false; return;
+    }
+    pollTimer = setTimeout(poll, 1000);
+  }
+  $("#p-cancel").addEventListener("click", () => {
+    clearTimeout(pollTimer); clearInterval(tickTimer); history.replaceState(null, "", "#"); show("upload");
+  });
+
+  /* ------------------------------------------------------------------ result view */
+  function showResult(r) {
+    stopAll();
+    state.result = r;
+    state.grid = makeGrid(r.beats, r.downbeat_phase);
+    $("#r-title").textContent = r.title;
+    const chips = [`♩ ${Math.round(r.tempo)} BPM`, `${r.beats_per_bar}/4`, r.tuning.join(" "),
+      r.capo ? `Capo ${r.capo}` : null, `${r.n_notes} notes`,
+      { best: "Best separation", fast: "Fast separation", none: "No separation" }[r.separation]].filter(Boolean);
+    $("#r-chips").innerHTML = chips.map((c) => `<span class="pill">${c}</span>`).join("");
+    buildDownloads(r);
+    buildChordLane(r);
+    $("#t-dur").textContent = fmt(r.duration);
+    const has = (f) => r.files.includes(f);
+    for (const b of $$("#source button")) {
+      const need = { mix: "mix.mp3", guitar: "guitar.mp3", backing: "backing.mp3", synth: null }[b.dataset.v];
+      b.hidden = need ? !has(need) : false;
+    }
+    setSource("mix");
+    show("result");
+    renderScore(r.alphatex);
+    loadWave();
+    fetch(fileUrl("tab.txt")).then((x) => x.text()).then((t) => ($("#tab-text").textContent = t)).catch(() => {});
+  }
+
+  function buildDownloads(r) {
+    const has = (f) => r.files.includes(f);
+    const items = [
+      ["gp", "Guitar Pro (.gp)", "Open in Guitar Pro, TuxGuitar, MuseScore"],
+      ["print", "Print / PDF", "Notation and tab, ready to print"],
+      has("guitar.mid") && ["guitar.mid", "MIDI (.mid)", "Transcribed notes"],
+      has("tab.txt") && ["tab.txt", "Text tab (.txt)", "Plain ASCII tab with chords"],
+      has("guitar.wav") && ["guitar.wav", "Guitar track (.wav)", "The isolated guitar"],
+      has("backing.mp3") && ["backing.mp3", "Backing track (.mp3)", "Everything except the guitar"],
+    ].filter(Boolean);
+    $("#dl-menu").innerHTML = items.map(([k, t, s]) => (k === "gp" || k === "print")
+      ? `<button type="button" data-act="${k}">${t}<small>${s}</small></button>`
+      : `<a href="${fileUrl(k)}" download>${t}<small>${s}</small></a>`).join("");
+  }
+  $("#dl-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const m = $("#dl-menu"); m.hidden = !m.hidden; $("#dl-btn").setAttribute("aria-expanded", String(!m.hidden));
+  });
+  document.addEventListener("click", () => { $("#dl-menu").hidden = true; $("#dl-btn").setAttribute("aria-expanded", "false"); });
+  $("#dl-menu").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-act]"); if (!b || !state.api || !state.api.score) return;
+    if (b.dataset.act === "print") { state.api.print(); return; }
+    try {
+      const data = new alphaTab.exporter.Gp7Exporter().export(state.api.score, state.api.settings);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
+      a.download = `${state.result.title}.gp`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    } catch (err) { toast("Guitar Pro export failed: " + err.message); }
+  });
+  $("#new-btn").addEventListener("click", () => { stopAll(); history.replaceState(null, "", "#"); setFile(null); show("upload"); });
+  $("#copy-tab").addEventListener("click", async (e) => {
+    e.preventDefault();
+    try { await navigator.clipboard.writeText($("#tab-text").textContent); toast("Tab copied"); } catch { toast("Copy failed"); }
+  });
+
+  /* chord lane */
+  function buildChordLane(r) {
+    const lane = $("#chord-lane"); const dur = r.duration || 1;
+    const chords = r.chords.filter((c) => c.label !== "N");
+    lane.innerHTML = chords.map((c, i) =>
+      `<div class="chord-seg" data-i="${i}" data-t="${c.start}" style="left:${(c.start / dur) * 100}%;width:${((c.end - c.start) / dur) * 100}%" title="${c.label} · ${fmt(c.start)}">${c.label}</div>`
+    ).join("") + '<div class="lane-head-line" id="lane-head"></div>';
+    state.chords = chords;
+    state.lastChord = -1;
+    $(".chord-card").hidden = chords.length === 0;
+  }
+  $("#chord-lane").addEventListener("click", (e) => {
+    const seg = e.target.closest(".chord-seg");
+    if (seg) seek(+seg.dataset.t);
+    else { const r = $("#chord-lane").getBoundingClientRect(); seek(((e.clientX - r.left) / r.width) * state.result.duration); }
+  });
+
+  /* ------------------------------------------------------------------ alphaTab */
+  function renderScore(tex) {
+    $("#score-loading").hidden = false;
+    $("#score-loading").textContent = "Rendering notation…";
+    if (!window.alphaTab) { $("#score-loading").textContent = "Couldn't load the notation library (offline?). The text tab below still works."; return; }
+    if (state.api) { state.api.destroy(); state.api = null; $("#score").innerHTML = ""; }
+    state.scoreReady = false;
+    const layout = segValue($("#layout"));
+    const api = new alphaTab.AlphaTabApi($("#score"), {
+      core: { fontDirectory: AT_CDN + "font/", useWorkers: true },
+      display: {
+        layoutMode: segValue($("#view-mode")) === "page" ? alphaTab.LayoutMode.Page : alphaTab.LayoutMode.Horizontal,
+        staveProfile: layout === "tabs" ? alphaTab.StaveProfile.Tab : alphaTab.StaveProfile.ScoreTab,
+        scale: state.zoom,
+      },
+      player: {
+        enablePlayer: true, enableCursor: true, enableUserInteraction: true,
+        soundFont: AT_CDN + "soundfont/sonivox.sf2",
+        scrollElement: $("#score-wrap"), scrollMode: alphaTab.ScrollMode.Off,
+      },
+    });
+    state.api = api;
+    api.error.on((e) => { $("#score-loading").hidden = false; $("#score-loading").textContent = "Notation error: " + (e && e.message || e); });
+    api.renderFinished.on(() => { $("#score-loading").hidden = true; state.scoreReady = true; syncCursor(currentTime(), true); });
+    api.beatMouseDown.on((beat) => { if (beat) seek(timeFromTick(beat.absolutePlaybackStart)); });
+    api.playerPositionChanged.on((e) => {
+      if (state.source !== "synth") return;
+      state.synthTime = timeFromTick(e.currentTick);
+    });
+    api.playerStateChanged.on((e) => {
+      if (state.source !== "synth") return;
+      setPlaying(e.state === alphaTab.synth.PlayerState.Playing);
+    });
+    api.playerFinished.on(() => { if (state.source === "synth") setPlaying(false); });
+    try { api.tex(tex); } catch (e) { $("#score-loading").textContent = "Notation error: " + e.message; }
+  }
+  function syncCursor(t, force) {
+    const api = state.api; if (!api || !state.scoreReady || state.source === "synth") return;
+    const tick = Math.round(tickFromTime(t));
+    if (force || Math.abs(api.tickPosition - tick) > 5) api.tickPosition = tick;
+    if ($("#follow").checked && state.playing) scrollToCursor();
+  }
+  function scrollToCursor() {
+    const cur = document.querySelector("#score .at-cursor-bar"); const wrap = $("#score-wrap");
+    if (!cur || !cur.offsetParent) return;
+    const top = cur.offsetTop, h = cur.offsetHeight, left = cur.offsetLeft;
+    if (top < wrap.scrollTop + 10 || top + h > wrap.scrollTop + wrap.clientHeight - 10) {
+      wrap.scrollTo({ top: Math.max(0, top - 40), behavior: "smooth" });
+    }
+    if (left < wrap.scrollLeft || left > wrap.scrollLeft + wrap.clientWidth - 120) {
+      wrap.scrollTo({ left: Math.max(0, left - 80), behavior: "smooth" });
+    }
+  }
+  segInit($("#layout"), () => state.api && renderScoreKeep());
+  segInit($("#view-mode"), () => state.api && renderScoreKeep());
+  function renderScoreKeep() { const t = currentTime(); renderScore(state.result.alphatex); state.synthTime = t; }
+  $(".zoom").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-z]"); if (!b || !state.api) return;
+    state.zoom = Math.min(2, Math.max(0.5, +(state.zoom + +b.dataset.z).toFixed(2)));
+    $("#zoom-val").textContent = Math.round(state.zoom * 100) + "%";
+    state.api.settings.display.scale = state.zoom; state.api.updateSettings(); state.api.render();
+  });
+
+  /* ------------------------------------------------------------------ audio */
+  function audioFor(src) {
+    if (src === "synth") return null;
+    if (!state.audios[src]) {
+      const a = new Audio(fileUrl(`${src}.mp3`)); a.preload = "auto"; a.preservesPitch = true;
+      a.addEventListener("ended", () => setPlaying(false));
+      state.audios[src] = a;
+    }
+    return state.audios[src];
+  }
+  const currentTime = () => state.source === "synth" ? state.synthTime : (audioFor(state.source) || {}).currentTime || 0;
+  function setPlaying(p) {
+    state.playing = p; $("#player").classList.toggle("playing", p);
+    $("#play").setAttribute("aria-label", p ? "Pause" : "Play");
+  }
+  function stopAll() {
+    for (const a of Object.values(state.audios)) { a.pause(); a.removeAttribute("src"); a.load(); }
+    state.audios = {}; if (state.api) try { state.api.stop(); } catch {}
+    setPlaying(false); state.synthTime = 0;
+  }
+  function setSource(src) {
+    const t = currentTime(); const wasPlaying = state.playing;
+    pause();
+    state.source = src; segSet($("#source"), src);
+    seek(t);
+    if (wasPlaying) play();
+  }
+  segInit($("#source"), (v) => { segSet($("#source"), state.source); setSource(v); });
+  async function play() {
+    const speed = +$("#speed").value;
+    if (state.source === "synth") {
+      if (!state.api || !state.scoreReady) return toast("Notation is still loading…");
+      if (!state.api.isReadyForPlayback) return toast("Loading instrument sounds…");
+      state.api.playbackSpeed = speed;
+      state.api.tickPosition = Math.round(tickFromTime(state.synthTime));
+      state.api.play();
+    } else {
+      const a = audioFor(state.source); a.playbackRate = speed;
+      try { await a.play(); setPlaying(true); } catch (e) { toast("Playback blocked: " + e.message); }
+    }
+  }
+  function pause() {
+    if (state.source === "synth") { if (state.api) state.api.pause(); }
+    else { const a = audioFor(state.source); if (a) a.pause(); }
+    setPlaying(false);
+  }
+  function seek(t) {
+    t = Math.max(0, Math.min(t, state.result ? state.result.duration : t));
+    if (state.source === "synth") {
+      state.synthTime = t; if (state.api && state.scoreReady) state.api.tickPosition = Math.round(tickFromTime(t));
+    } else {
+      const a = audioFor(state.source); if (a) a.currentTime = t; syncCursor(t, true);
+    }
+    updateTimeUI(t);
+  }
+  $("#play").addEventListener("click", () => (state.playing ? pause() : play()));
+  $("#speed").addEventListener("change", () => {
+    const s = +$("#speed").value;
+    for (const a of Object.values(state.audios)) a.playbackRate = s;
+    if (state.api) state.api.playbackSpeed = s;
+  });
+  document.addEventListener("keydown", (e) => {
+    if ($("#view-result").hidden || e.target.closest("input, select, textarea, button")) return;
+    if (e.code === "Space") { e.preventDefault(); state.playing ? pause() : play(); }
+    if (e.code === "ArrowLeft") seek(currentTime() - 5);
+    if (e.code === "ArrowRight") seek(currentTime() + 5);
+  });
+
+  function updateTimeUI(t) {
+    const r = state.result; if (!r) return;
+    const pct = Math.min(100, (t / (r.duration || 1)) * 100);
+    $("#t-cur").textContent = fmt(t);
+    $("#wave-progress").style.width = pct + "%";
+    $("#wave-head").style.left = pct + "%";
+    const lh = $("#lane-head"); if (lh) lh.style.left = pct + "%";
+    const bar = Math.floor(state.grid.toBeat(t) / r.beats_per_bar) - r.first_bar + 1;
+    let ci = -1;
+    for (let i = 0; i < state.chords.length; i++) if (state.chords[i].start <= t && t < state.chords[i].end) { ci = i; break; }
+    if (ci !== state.lastChord) {
+      $$(".chord-seg.on").forEach((x) => x.classList.remove("on"));
+      if (ci >= 0) { const el = $(`.chord-seg[data-i="${ci}"]`); if (el) el.classList.add("on"); }
+      $("#now-chord").textContent = ci >= 0 ? state.chords[ci].label : "—";
+      state.lastChord = ci;
+    }
+    $("#t-bar").textContent = bar >= 1 ? `Bar ${bar}${ci >= 0 ? " · " + state.chords[ci].label : ""}` : "";
+  }
+  function loop() {
+    if (state.result && !$("#view-result").hidden) {
+      const t = currentTime();
+      updateTimeUI(t);
+      if (state.playing) syncCursor(t, false);
+    }
+    state.raf = requestAnimationFrame(loop);
+  }
+
+  /* waveform */
+  $("#wave").addEventListener("click", (e) => {
+    const r = $("#wave").getBoundingClientRect(); seek(((e.clientX - r.left) / r.width) * state.result.duration);
+  });
+  async function loadWave() {
+    state.peaks = null; drawWave();
+    try {
+      const buf = await (await fetch(fileUrl("mix.mp3"))).arrayBuffer();
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const audio = await ctx.decodeAudioData(buf); ctx.close();
+      const ch = audio.getChannelData(0), n = 1200, step = Math.floor(ch.length / n) || 1;
+      const peaks = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        let m = 0; for (let j = i * step, e = Math.min(ch.length, j + step); j < e; j += 8) m = Math.max(m, Math.abs(ch[j]));
+        peaks[i] = m;
+      }
+      const mx = Math.max(...peaks) || 1; state.peaks = peaks.map((p) => p / mx);
+    } catch { state.peaks = null; }
+    drawWave();
+  }
+  function drawWave() {
+    const c = $("#wave-canvas"), dpr = window.devicePixelRatio || 1;
+    const w = c.clientWidth, h = c.clientHeight; if (!w) return;
+    c.width = w * dpr; c.height = h * dpr;
+    const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+    const bars = Math.floor(w / 3);
+    for (let i = 0; i < bars; i++) {
+      const p = state.peaks ? state.peaks[Math.floor((i / bars) * state.peaks.length)] : 0.12;
+      const bh = Math.max(2, p * (h - 4));
+      g.fillStyle = "rgba(154,163,181,.45)";
+      g.fillRect(i * 3, (h - bh) / 2, 2, bh);
+    }
+  }
+  window.addEventListener("resize", () => { clearTimeout(state.rz); state.rz = setTimeout(drawWave, 120); });
+
+  /* ------------------------------------------------------------------ boot */
+  initUpload();
+  loadConfig().then(() => {
+    const m = location.hash.match(/job=([a-f0-9]+)/);
+    if (m) startJob(m[1], "Your song");
+  });
+  loop();
+})();
