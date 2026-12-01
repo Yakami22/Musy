@@ -1,0 +1,12 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+torchaudio
+demucs>=4.1
+basic-pitch[onnx]==0.4.0
+librosa
+pretty_midi
+mir_eval
+yt-dlp[default]
+gradio==6.32.0
+# resampy<0.4.3 (pinned by basic-pitch) imports pkg_resources, removed in setuptools 81
+setuptools<81

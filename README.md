@@ -92,3 +92,28 @@ python scripts/evaluate.py /tmp/t/test_song_truth.json /tmp/out/test_song/notes.
 - Strummed chords often lose some inner notes.
 - The tab shows onsets only (no note lengths, bends, slides or palm mutes), and
   assumes 4/4 with beat 1 on the first tracked beat.
+
+## Web app
+
+**Try it in Google Colab (free, public link):**
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Yakami22/Musy/blob/main/musy_colab.ipynb)
+Run all cells, then open the `gradio.live` link the last cell prints.
+
+To run it locally:
+
+```bash
+pip install -e ".[web]"
+musy-web                 # http://127.0.0.1:7860
+```
+
+Upload a file or paste a link, pick tuning/capo/sensitivity, and get the tab,
+the separated guitar track and downloadable `tab.txt` / `guitar.mid` / `notes.json`.
+
+### Hosting on Hugging Face Spaces
+
+`space/` holds the Space config (Python 3.10, CPU torch, ffmpeg). To deploy with a
+Hugging Face write token in `HF_TOKEN`:
+
+```bash
+python scripts/deploy_space.py <hf-user>/musy
+```

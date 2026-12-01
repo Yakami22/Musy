@@ -26,9 +26,11 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest"]
+web = ["gradio>=6"]
 
 [project.scripts]
 musy = "musy.cli:main"
+musy-web = "musy.web:main"
 
 [tool.setuptools]
 packages = ["musy"]

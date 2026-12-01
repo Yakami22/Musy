@@ -33,9 +33,14 @@ def transcribe(audio_path: Path, low_midi: int, high_midi: int,
         from basic_pitch import ICASSP_2022_MODEL_PATH
         from basic_pitch.inference import predict
 
+        # basic-pitch's default model format depends on the platform (TFLite on Linux/py3.10),
+        # and tflite-runtime breaks with numpy 2; the bundled ONNX model works everywhere.
+        model_path = Path(ICASSP_2022_MODEL_PATH).parent / "nmp.onnx"
+        if not model_path.exists():
+            model_path = ICASSP_2022_MODEL_PATH
         _, _, events = predict(
             str(audio_path),
-            ICASSP_2022_MODEL_PATH,
+            model_path,
             onset_threshold=onset_threshold,
             frame_threshold=frame_threshold,
             minimum_note_length=min_note_ms,
