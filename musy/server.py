@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,7 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -31,8 +32,26 @@ WORK = Path(tempfile.gettempdir()) / "musy-jobs"
 MAX_UPLOAD_MB = 150
 MAX_SECONDS = 600
 JOB_TTL = 6 * 3600
-SAFE_FILES = {"tab.txt", "tab.alphatex", "guitar.mid", "notes.json", "mix.mp3", "guitar.mp3",
-              "backing.mp3", "guitar.wav"}
+SAFE_FILES = {"tab.txt", "tab.alphatex", "guitar.mid", "notes.json", "mix.mp3", "guitar.wav"}
+# mixer tracks, in display order
+TRACKS = [("vocals", "Vocals"), ("guitar", "Guitar"), ("bass", "Bass"), ("drums", "Drums"),
+          ("piano", "Keys / piano"), ("other", "Other (horns, synths…)"), ("click", "Click")]
+TRACK_IDS = {t for t, _ in TRACKS}
+_TRACK_FILE = re.compile(r"track_([a-z]+)\.mp3")
+_STEM_FILE = re.compile(r"stem_([a-z]+)\.wav")
+
+
+def _resolve(d: Path, name: str) -> Path | None:
+    """Map a public file name to a path inside the job folder (None if not allowed)."""
+    if name in SAFE_FILES:
+        return d / name
+    m = _TRACK_FILE.fullmatch(name)
+    if m and m.group(1) in TRACK_IDS:
+        return d / name
+    m = _STEM_FILE.fullmatch(name)
+    if m and m.group(1) in TRACK_IDS:
+        return d / "stems" / f"{m.group(1)}.wav"
+    return None
 
 
 @dataclass
@@ -100,7 +119,8 @@ class Worker:
                 is_upload = not job.source.startswith(("http://", "https://"))
                 result = run_pipeline(job.source, job.dir, job.options, progress, song_dir=job.dir,
                                       title=job.name if is_upload else None)
-                _make_previews(job.dir)
+                job.label = "Preparing the mixer"
+                result["tracks"] = _make_tracks(job.dir, result)
                 result["files"] = sorted(p.name for p in job.dir.iterdir() if p.name in SAFE_FILES)
                 job.result = _slim(result)
                 job.status, job.progress, job.label = "done", 1.0, "Done"
@@ -124,7 +144,7 @@ class Worker:
 def _slim(result: dict) -> dict:
     keep = ("title", "duration", "tempo", "beats_per_bar", "beat_source", "beats", "downbeat_phase",
             "first_bar", "tuning", "capo", "separation", "chords", "alphatex", "files", "elapsed",
-            "subdivisions")
+            "subdivisions", "tracks", "tuning_cents", "engine", "position")
     out = {k: result[k] for k in keep if k in result}
     out["n_notes"] = len(result.get("notes", []))
     return out
@@ -141,27 +161,43 @@ def _friendly(e: Exception) -> str:
     return msg[:400]
 
 
-def _make_previews(d: Path) -> None:
-    """Compressed audio for the browser: full mix, guitar only, everything but guitar."""
+def _ffmpeg(args: list[str]) -> None:
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True)
+
+
+def _write_click(beats: list[float], phase: int, bpb: int, duration: float, path: Path,
+                 sr: int = 44100) -> None:
+    """A metronome on the tracked beats: high blip on the downbeat, low on the others."""
+    import numpy as np
+    import soundfile as sf
+
+    y = np.zeros(int(duration * sr) + sr, dtype=np.float32)
+    t = np.arange(int(0.03 * sr)) / sr
+    env = np.exp(-t * 120)
+    hi, lo = np.sin(2 * np.pi * 1600 * t) * env, np.sin(2 * np.pi * 1000 * t) * env * 0.7
+    for i, b in enumerate(beats):
+        k = int(b * sr)
+        blip = hi if (i - phase) % bpb == 0 else lo
+        y[k:k + len(blip)] += blip[: max(0, len(y) - k)] * 0.6
+    sf.write(str(path), np.stack([y, y], 1), sr)
+
+
+def _make_tracks(d: Path, result: dict) -> list[dict]:
+    """Compressed per-stem audio for the browser mixer (+ a click track and the full mix)."""
     stems = d / "stems"
-
-    def enc(inputs: list[Path], out: Path) -> None:
-        inputs = [p for p in inputs if p.exists()]
-        if not inputs:
-            return
-        cmd = ["ffmpeg", "-y", "-loglevel", "error"]
-        for p in inputs:
-            cmd += ["-i", str(p)]
-        if len(inputs) > 1:
-            cmd += ["-filter_complex", f"amix=inputs={len(inputs)}:normalize=0"]
-        cmd += ["-ac", "2", "-b:a", "160k", str(out)]
-        subprocess.run(cmd, check=True)
-
-    enc([d / "mix.wav"], d / "mix.mp3")
-    if (stems / "guitar.wav").exists():
-        enc([stems / "guitar.wav"], d / "guitar.mp3")
-        enc([stems / f"{k}.wav" for k in ("drums", "bass", "vocals", "piano", "other")], d / "backing.mp3")
+    _ffmpeg(["-i", str(d / "mix.wav"), "-ac", "2", "-b:a", "160k", str(d / "mix.mp3")])
+    if stems.exists():
+        _write_click(result["beats"], result["downbeat_phase"], result["beats_per_bar"],
+                     result["duration"], stems / "click.wav")
         shutil.copy(stems / "guitar.wav", d / "guitar.wav")
+    tracks = []
+    for tid, label in TRACKS:
+        src = stems / f"{tid}.wav"
+        if not src.exists():
+            continue
+        _ffmpeg(["-i", str(src), "-ac", "2", "-b:a", "160k", str(d / f"track_{tid}.mp3")])
+        tracks.append({"id": tid, "label": label, "url": f"track_{tid}.mp3", "wav": f"stem_{tid}.wav"})
+    return tracks
 
 
 def create_app() -> FastAPI:
@@ -242,17 +278,75 @@ def create_app() -> FastAPI:
             raise HTTPException(404, "job not found (results are kept for 6 hours)")
         return job.public(worker.position(job))
 
+    def _done_job(jid: str) -> Job:
+        job = worker.jobs.get(jid)
+        if job is None or job.status != "done":
+            raise HTTPException(404, "not found")
+        return job
+
     @app.get("/api/jobs/{jid}/files/{name}")
     def get_file(jid: str, name: str) -> FileResponse:
         job = worker.jobs.get(jid)
-        if job is None or name not in SAFE_FILES:
-            raise HTTPException(404, "not found")
-        path = job.dir / name
-        if not path.exists():
+        path = _resolve(job.dir, name) if job else None
+        if path is None or not path.exists():
             raise HTTPException(404, "not found")
         title = (job.result or {}).get("title", "musy")
-        download_name = f"{title} - {name}" if name not in ("mix.mp3", "guitar.mp3", "backing.mp3") else None
-        return FileResponse(path, filename=download_name)
+        streamed = name == "mix.mp3" or name.startswith("track_")
+        return FileResponse(path, filename=None if streamed else f"{title} - {name}")
+
+    @app.post("/api/jobs/{jid}/retab")
+    def retab_job(jid: str, position: str = Body("auto", embed=True),
+                  capo: int | None = Body(None, embed=True)) -> dict:
+        """Re-finger the tab (neck position / capo) from the saved notes: instant, no audio work."""
+        from .pipeline import retab
+        job = _done_job(jid)
+        if capo is not None and not 0 <= capo <= 12:
+            raise HTTPException(400, "capo must be between 0 and 12")
+        try:
+            r = retab(job.dir, position, capo)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        job.result.update({k: r[k] for k in ("alphatex", "first_bar", "position", "capo")})
+        return job.result
+
+    @app.post("/api/jobs/{jid}/mix")
+    def export_mix(jid: str, gains: dict[str, float] = Body(..., embed=True),
+                   format: str = Body("mp3", embed=True)) -> FileResponse:
+        """Render the user's mixer settings (track id -> gain 0..2) to one file."""
+        job = _done_job(jid)
+        if format not in ("mp3", "wav"):
+            raise HTTPException(400, "format must be mp3 or wav")
+        inputs = [(t, min(max(float(g), 0.0), 2.0)) for t, g in gains.items()
+                  if t in TRACK_IDS and float(g) > 0 and (job.dir / "stems" / f"{t}.wav").exists()]
+        if not inputs:
+            raise HTTPException(400, "every track is muted")
+        args, chains = [], []
+        for i, (t, g) in enumerate(inputs):
+            args += ["-i", str(job.dir / "stems" / f"{t}.wav")]
+            chains.append(f"[{i}:a]volume={g:.3f}[a{i}]")
+        mixed = "".join(f"[a{i}]" for i in range(len(inputs)))
+        graph = ";".join(chains) + f";{mixed}amix=inputs={len(inputs)}:normalize=0,alimiter=limit=0.95[out]"
+        out = job.dir / f"custom_mix.{format}"
+        codec = ["-b:a", "256k"] if format == "mp3" else ["-c:a", "pcm_s16le"]
+        _ffmpeg([*args, "-filter_complex", graph, "-map", "[out]", "-ac", "2", *codec, str(out)])
+        title = (job.result or {}).get("title", "musy")
+        return FileResponse(out, filename=f"{title} - custom mix.{format}")
+
+    @app.get("/api/jobs/{jid}/stems.zip")
+    def stems_zip(jid: str) -> FileResponse:
+        import zipfile
+        job = _done_job(jid)
+        out = job.dir / "stems.zip"
+        if not out.exists():
+            tmp = out.with_suffix(".part")
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+                for t, _ in TRACKS:
+                    p = job.dir / "stems" / f"{t}.wav"
+                    if p.exists():
+                        z.write(p, f"{t}.wav")
+            tmp.rename(out)
+        title = (job.result or {}).get("title", "musy")
+        return FileResponse(out, filename=f"{title} - stems.zip")
 
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app

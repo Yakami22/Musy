@@ -35,9 +35,12 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--stem", default=d.stem, help="stem to transcribe (default guitar)")
 
     t = p.add_argument_group("transcription")
-    t.add_argument("--onset-threshold", type=float, default=d.onset_threshold,
-                   help="basic-pitch onset confidence (higher = fewer notes)")
-    t.add_argument("--frame-threshold", type=float, default=d.frame_threshold,
+    t.add_argument("--engine", choices=["hrt", "basic-pitch"], default=d.engine,
+                   help="hrt: high-resolution guitar model (default, most accurate); "
+                        "basic-pitch: Spotify's general model")
+    t.add_argument("--onset-threshold", type=float, default=None,
+                   help="onset confidence (higher = fewer notes); default 0.4 hrt / 0.55 basic-pitch")
+    t.add_argument("--frame-threshold", type=float, default=None,
                    help="basic-pitch frame confidence (higher = fewer notes)")
     t.add_argument("--min-note-ms", type=float, default=d.min_note_ms, help="drop shorter notes")
     t.add_argument("--min-velocity", type=float, default=d.min_velocity,
@@ -51,6 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
     tb.add_argument("--tuning", default=d.tuning,
                     help=f"preset ({', '.join(TUNINGS)}) or notes low->high, e.g. 'D2 A2 D3 G3 B3 E4'")
     tb.add_argument("--capo", type=int, default=d.capo)
+    tb.add_argument("--position", choices=["auto", "open", "middle", "high"], default=d.position,
+                    help="where on the neck to finger the notes (auto lets Musy choose)")
     tb.add_argument("--max-fret", type=int, default=d.max_fret)
     tb.add_argument("--subdivisions", type=int, choices=[2, 4], default=d.subdivisions,
                     help="grid steps per beat (4 = 16th notes, 2 = 8th notes)")
@@ -67,10 +72,10 @@ def options_from_args(a: argparse.Namespace) -> Options:
     return Options(
         separation="none" if a.no_separate else a.separation, tuning=a.tuning, capo=a.capo,
         max_fret=a.max_fret, start=a.start, duration=a.duration,
-        onset_threshold=a.onset_threshold, frame_threshold=a.frame_threshold,
+        engine=a.engine, onset_threshold=a.onset_threshold, frame_threshold=a.frame_threshold,
         min_note_ms=a.min_note_ms, min_velocity=a.min_velocity,
         min_relative_velocity=a.min_relative_velocity, subdivisions=a.subdivisions,
-        measures_per_line=a.measures_per_line, bpm=a.bpm, stem=a.stem,
+        measures_per_line=a.measures_per_line, bpm=a.bpm, stem=a.stem, position=a.position,
         cookies_from_browser=a.cookies_from_browser,
     )
 

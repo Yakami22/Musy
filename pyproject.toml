@@ -23,6 +23,9 @@ dependencies = [
     "resampy",
     "yt-dlp[default]",
     "beat-this",
+    "piano_transcription_inference",
+    "audioread",
+    "huggingface_hub",
     "soundfile",
 ]
 

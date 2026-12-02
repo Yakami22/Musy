@@ -26,9 +26,9 @@
   <!-- ===================================================== upload -->
   <main id="view-upload" class="view">
     <section class="hero">
-      <p class="eyebrow">AI stem separation · transcription · chords</p>
+      <p class="eyebrow">Stem separation · multitrack mixer · tab transcription</p>
       <h1>Turn any song into <span class="grad">guitar tab</span></h1>
-      <p class="lead">Drop in a track. Musy isolates the guitar, transcribes every note, finds the bars and chords, and gives you playable tab synced to the recording.</p>
+      <p class="lead">Drop in a track. Musy splits it into vocals, guitar, bass, drums, keys and the rest, lets you mix them any way you want, and transcribes the guitar into tab synced to the recording.</p>
     </section>
 
     <form id="form" class="card upload-card" novalidate>
@@ -93,7 +93,7 @@
     <section class="how">
       <div><b>1</b><h3>Separate</h3><p>Two Demucs models in sequence pull the guitar away from drums, bass, vocals, keys and horns.</p></div>
       <div><b>2</b><h3>Transcribe</h3><p>Every note is detected, snapped to the real beat grid and bar lines, and chords are named.</p></div>
-      <div><b>3</b><h3>Play along</h3><p>Notation and tab follow the recording. Solo the guitar, mute it, or slow it down.</p></div>
+      <div><b>3</b><h3>Mix &amp; play along</h3><p>Solo, mute or rebalance any instrument, loop a section, slow it down, and export your own mix.</p></div>
     </section>
   </main>
 
@@ -135,6 +135,25 @@
       </div>
     </div>
 
+    <section class="card mixer-card" id="mixer-card">
+      <div class="mixer-head">
+        <span class="opt-label">Mixer</span>
+        <div class="presets" id="presets" role="group" aria-label="Mix presets">
+          <button type="button" data-p="all">Full mix</button>
+          <button type="button" data-p="guitar">Guitar only</button>
+          <button type="button" data-p="noguitar">No guitar</button>
+          <button type="button" data-p="novocals">No vocals</button>
+          <button type="button" data-p="rhythm">Drums + bass</button>
+        </div>
+        <button class="btn small" id="export-mix" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>
+          Export this mix
+        </button>
+      </div>
+      <div class="tracks" id="tracks"></div>
+      <p class="fine" id="mixer-note"></p>
+    </section>
+
     <section class="card chord-card">
       <div class="lane-head">
         <span class="opt-label">Chords</span>
@@ -148,6 +167,12 @@
         <div class="seg small" id="layout">
           <button type="button" data-v="tabs" aria-checked="true">Tab</button>
           <button type="button" data-v="both" aria-checked="false">Notation + tab</button>
+        </div>
+        <div class="seg small" id="position" title="Where on the neck to play the notes. The notes stay the same; only the string/fret choice changes.">
+          <button type="button" data-v="auto" aria-checked="true">Auto</button>
+          <button type="button" data-v="open" aria-checked="false">Open</button>
+          <button type="button" data-v="middle" aria-checked="false">Mid neck</button>
+          <button type="button" data-v="high" aria-checked="false">High</button>
         </div>
         <div class="seg small" id="view-mode">
           <button type="button" data-v="page" aria-checked="true">Page</button>
@@ -182,16 +207,18 @@
       <div class="times"><span id="t-cur">0:00</span><span id="t-bar"></span><span id="t-dur">0:00</span></div>
       <div class="wave" id="wave">
         <canvas id="wave-canvas"></canvas>
+        <div class="wave-loop" id="wave-loop" hidden></div>
         <div class="wave-progress" id="wave-progress"></div>
         <div class="wave-head" id="wave-head"></div>
       </div>
     </div>
     <div class="player-opts">
-      <div class="seg small" id="source" role="radiogroup" aria-label="Audio source">
-        <button type="button" data-v="mix" aria-checked="true">Full mix</button>
-        <button type="button" data-v="guitar" aria-checked="false">Guitar</button>
-        <button type="button" data-v="backing" aria-checked="false">No guitar</button>
-        <button type="button" data-v="synth" aria-checked="false">Tab synth</button>
+      <div class="loop" role="group" aria-label="Loop">
+        <button type="button" class="chip-btn" id="loop-a" title="Set loop start (A) at the current position">A</button>
+        <button type="button" class="chip-btn" id="loop-b" title="Set loop end (B) and start looping">B</button>
+        <button type="button" class="chip-btn" id="loop-bar" title="Loop the current 2 bars">2 bars</button>
+        <button type="button" class="chip-btn" id="loop-off" title="Stop looping" hidden>✕</button>
+        <button type="button" class="chip-btn" id="synth-btn" aria-pressed="false" title="Hear the tab played by a synth instead of the recording">Tab synth</button>
       </div>
       <label class="speed">Speed
         <select id="speed">

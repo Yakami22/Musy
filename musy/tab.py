@@ -153,8 +153,22 @@ COST = {
     "gap": 0.5,         # how much a longer gap discounts movement cost
     "string_move": 0.0, # per string the (single-note) line moves across
     "open_far": 0.25,    # per fret above the 4th when switching between open strings and a fretted shape
+    "target_weight": 0.6,  # per fret between a shape and the requested neck position
     "prior": 2.0,       # weight of the learned P(string | pitch) prior (-log prob)
 }
+
+# Neck position presets (fret around which the hand should sit); None = let the model choose
+POSITIONS = {"auto": None, "open": 2, "middle": 7, "high": 12}
+TARGET: list[float | None] = [None]
+POSITION_LOCK = __import__("threading").Lock()  # hold while a position is set and used
+
+
+def set_position(name_or_fret: str | float | None) -> None:
+    if isinstance(name_or_fret, str):
+        TARGET[0] = POSITIONS[name_or_fret]
+    else:
+        TARGET[0] = name_or_fret
+
 
 # Learned from GuitarSet: how often a pitch is played on each string. Keyed by
 # (standard-tuning pitch, string) so it also applies to other tunings and capo
@@ -189,6 +203,8 @@ def _static_cost(f: dict[int, int], tuning: list[int] | None = None) -> float:
     fretted = [fr for fr in f.values() if fr > 0]
     opens = len(f) - len(fretted)
     cost = -COST["open"] * opens
+    if TARGET[0] is not None:  # requested neck position (open strings count as fret 0)
+        cost += COST["target_weight"] * abs(float(np.mean(list(f.values()))) - TARGET[0])
     if COST["prior"] and STRING_PRIOR and tuning is not None and len(tuning) == 6:
         # look up by (string, fret) as if in standard tuning: habits are about hand shapes
         cost += COST["prior"] * sum(STRING_PRIOR.get((STANDARD[s] + fr, s), 6.0)
