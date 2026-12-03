@@ -19,8 +19,19 @@ import numpy as np
 class Note:
     start: float      # seconds
     end: float        # seconds
-    pitch: int        # MIDI note number
+    pitch: int        # MIDI note number (-1 for a muted/dead strum)
     velocity: float   # 0..1 amplitude estimate from the model
+    # playing techniques (filled by musy.techniques)
+    bend: float = 0.0       # semitones bent up from `pitch` (0.5 = half step, 1 = whole...)
+    release: bool = False   # the bend comes back down
+    vibrato: bool = False
+    slide_in: int = 0       # -1 slides in from below, +1 from above
+    legato: str = ""        # "hammer", "pull" or "slide" from the previous note
+    slide_dir: int = 0      # for legato slides: +1 up, -1 down
+    dead: bool = False      # muted (x) strum
+    attack: float = 1.0     # attack strength relative to a typical picked note
+    pick_noise: float = 0.0  # attack brightness in dB vs a typical picked note (pick noise)
+    rise: float = 0.0        # pitch rise within the note (semitones), used to find split bends
 
 
 def midi_to_hz(m: float) -> float:

@@ -303,3 +303,7 @@ select:focus, .adv input:focus { border-color: var(--accent); outline: none; }
   .mixer-head #export-mix { margin-left: 0; }
   .loop { justify-content: flex-start; }
 }
+.fine.warn { color: #fbbf24; }
+.legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 9px 16px; border-bottom: 1px solid var(--line); background: var(--bg-2); font-size: 13px; color: var(--muted); }
+.legend .tech { display: inline-flex; align-items: center; gap: 6px; cursor: help; }
+.legend .tech b { font: 600 12px var(--mono); color: var(--accent); background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 6px; padding: 1px 6px; }

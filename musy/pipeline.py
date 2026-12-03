@@ -41,6 +41,7 @@ class Options:
     min_relative_velocity: float = 0.7
     subdivisions: int = 4
     position: str = "auto"            # neck position for the fingering: auto | open | middle | high
+    techniques: bool = True           # detect bends, vibrato, slides, hammer-ons, muted strums
     measures_per_line: int = 2
     bpm: float | None = None
     stem: str = "guitar"
@@ -129,6 +130,10 @@ def run(source: str, out_root: Path, opts: Options,
             n.start, n.end = n.start / factor, n.end / factor
     if opts.engine == "basic-pitch":  # the high-res model needs no bleed filter
         notes = drop_quiet_simultaneous(notes, opts.min_relative_velocity)
+    rep("transcribe", 0.7)
+    if opts.techniques:
+        from .techniques import detect
+        notes = detect(stem_path, notes)
     rep("transcribe", 1)
 
     # 5. chords: harmonic stems (no drums/vocals), bass for the root
@@ -174,8 +179,8 @@ def run(source: str, out_root: Path, opts: Options,
         "engine": opts.engine,
         "tuning_cents": round(cents, 1),
         "chords": [{"start": round(c.start, 3), "end": round(c.end, 3), "label": c.label} for c in chords],
-        "notes": [{"start": round(n.start, 4), "end": round(n.end, 4), "pitch": n.pitch,
-                   "name": midi_to_name(n.pitch), "velocity": round(n.velocity, 3)} for n in notes],
+        "notes": [_note_json(n) for n in notes],
+        "technique_counts": _technique_counts(notes),
         "events": [{"slot": e.slot, "end_slot": e.end_slot, "pitches": e.pitches,
                     "frets": {str(s): f for s, f in sorted(e.fingering.items())}} for e in events],
         "event_times": [round(grid.to_time(e.slot / opts.subdivisions), 4) for e in events],
@@ -207,7 +212,8 @@ def retab(song_dir: Path, position: str | None = None, capo: int | None = None) 
     capo = r.get("capo", 0) if capo is None else capo
     opts = r["options"]
     tuning = parse_tuning(opts["tuning"])
-    notes = [Note(n["start"], n["end"], n["pitch"], n["velocity"]) for n in r["notes"]]
+    fields = set(Note.__dataclass_fields__)
+    notes = [Note(**{k: v for k, v in n.items() if k in fields}) for n in r["notes"]]
     chords = [Chord(c["start"], c["end"], c["label"]) for c in r["chords"]]
     with POSITION_LOCK:
         set_position(position)
@@ -231,6 +237,24 @@ def retab(song_dir: Path, position: str | None = None, capo: int | None = None) 
     return r
 
 
+def _note_json(n) -> dict:
+    d = {"start": round(n.start, 4), "end": round(n.end, 4), "pitch": n.pitch,
+         "name": "x" if n.dead else midi_to_name(n.pitch), "velocity": round(n.velocity, 3)}
+    for k, cast in (("bend", float), ("release", bool), ("vibrato", bool), ("slide_in", int),
+                    ("legato", str), ("dead", bool)):
+        v = getattr(n, k)
+        if v:
+            d[k] = cast(v)
+    return d
+
+
+def _technique_counts(notes) -> dict:
+    return {"bends": sum(1 for n in notes if n.bend), "vibrato": sum(1 for n in notes if n.vibrato),
+            "slides": sum(1 for n in notes if n.slide_in or n.legato == "slide"),
+            "hammer_pull": sum(1 for n in notes if n.legato in ("hammer", "pull")),
+            "muted": sum(1 for n in notes if n.dead)}
+
+
 def _duration(path: Path) -> float:
     import soundfile as sf
     return round(sf.info(str(path)).duration, 3)
@@ -242,6 +266,8 @@ def _write_midi(notes, tempo: float, path: Path) -> None:
     pm = pretty_midi.PrettyMIDI(initial_tempo=tempo)
     inst = pretty_midi.Instrument(program=pretty_midi.instrument_name_to_program("Electric Guitar (clean)"))
     for n in notes:
+        if n.dead or n.pitch < 0:  # muted strums have no pitch
+            continue
         inst.notes.append(pretty_midi.Note(velocity=int(30 + 97 * min(n.velocity, 1.0)), pitch=n.pitch,
                                            start=n.start, end=max(n.end, n.start + 0.05)))
     pm.instruments.append(inst)

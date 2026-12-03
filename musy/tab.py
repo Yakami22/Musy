@@ -98,26 +98,43 @@ class Event:
     slot: int                     # position on the subdivision grid
     pitches: list[int]
     velocities: list[float]
-    fingering: dict[int, int] = field(default_factory=dict)  # string index -> fret
+    fingering: dict[int, int] = field(default_factory=dict)  # string index -> fret (-1 = muted x)
     end_slot: int = 0             # where the longest note of the event ends (grid slots)
+    notes: dict[int, Note] = field(default_factory=dict)     # pitch -> note (techniques)
+    dead: bool = False            # a muted strum (only x's)
+
+    def note_on(self, string: int, tuning: list[int]) -> Note | None:
+        fret = self.fingering.get(string)
+        if fret is None or fret < 0:
+            return None
+        return self.notes.get(tuning[string] + fret)
 
 
 def group_events(notes: list[Note], grid: Grid, subdivisions: int = 4,
                  max_notes: int = 6) -> list[Event]:
-    by_slot: dict[int, dict[int, float]] = {}
+    by_slot: dict[int, dict[int, Note]] = {}
+    dead_slots: set[int] = set()
     ends: dict[int, int] = {}
     for n in notes:
         slot = int(round(grid.to_beat(n.start) * subdivisions))
         end = max(slot + 1, int(round(grid.to_beat(n.end) * subdivisions)))
+        if n.dead:
+            dead_slots.add(slot)
+            ends[slot] = max(ends.get(slot, 0), slot + 1)
+            continue
         bucket = by_slot.setdefault(slot, {})
-        bucket[n.pitch] = max(bucket.get(n.pitch, 0.0), n.velocity)
+        if n.pitch not in bucket or n.velocity > bucket[n.pitch].velocity:
+            bucket[n.pitch] = n
         ends[slot] = max(ends.get(slot, 0), end)
     events = []
-    for slot in sorted(by_slot):
-        loudest = sorted(by_slot[slot].items(), key=lambda kv: -kv[1])[:max_notes]
-        loudest.sort()
-        events.append(Event(slot, [p for p, _ in loudest], [v for _, v in loudest],
-                            end_slot=ends[slot]))
+    for slot in sorted(set(by_slot) | dead_slots):
+        if slot not in by_slot:  # a muted strum with no pitched note at the same moment
+            events.append(Event(slot, [], [], end_slot=ends[slot], dead=True))
+            continue
+        loudest = sorted(by_slot[slot].values(), key=lambda n: -n.velocity)[:max_notes]
+        loudest.sort(key=lambda n: n.pitch)
+        events.append(Event(slot, [n.pitch for n in loudest], [n.velocity for n in loudest],
+                            end_slot=ends[slot], notes={n.pitch: n for n in loudest}))
     return events
 
 
@@ -244,7 +261,10 @@ def assign_fingerings(events: list[Event], tuning: list[int], max_fret: int = 22
     """Viterbi over per-event fingering candidates; fills `event.fingering`."""
     cands: list[list[dict[int, int]]] = []
     kept: list[Event] = []
+    dead_events = [ev for ev in events if ev.dead]
     for ev in events:
+        if ev.dead:
+            continue
         pitches, vels = list(ev.pitches), list(ev.velocities)
         options: list[dict[int, int]] = []
         while pitches:
@@ -259,12 +279,20 @@ def assign_fingerings(events: list[Event], tuning: list[int], max_fret: int = 22
         if not options:
             continue
         ev.pitches, ev.velocities = pitches, vels
+        ev.notes = {p: ev.notes[p] for p in pitches if p in ev.notes}
+        bent = {p for p, n in ev.notes.items() if n.bend}
+        if bent:  # a bend needs a fretted string: drop open-string options when possible
+            fretted = [f for f in options if all(f[s] > 0 for s in f if tuning[s] + f[s] in bent)]
+            options = fretted or options
         options.sort(key=lambda f: _static_cost(f, tuning))
         cands.append(options[:max_candidates])
         kept.append(ev)
 
     if not kept:
-        return []
+        return _finger_dead(dead_events, [])
+
+    def legato_into(ev: Event) -> bool:
+        return len(ev.notes) == 1 and next(iter(ev.notes.values())).legato != ""
 
     costs = [np.array([_static_cost(f, tuning) for f in cands[0]])]
     back: list[np.ndarray] = []
@@ -272,6 +300,10 @@ def assign_fingerings(events: list[Event], tuning: list[int], max_fret: int = 22
         gap = (kept[i].slot - kept[i - 1].slot) / subdivisions
         prev, cur = cands[i - 1], cands[i]
         trans = np.array([[_transition_cost(p, c, gap) for p in prev] for c in cur])
+        if legato_into(kept[i]) and len(kept[i - 1].pitches) == 1:
+            # hammer-ons, pull-offs and slides happen on one string
+            same = np.array([[1.0 if set(c) == set(p) else 0.0 for p in prev] for c in cur])
+            trans = trans + 2.5 * (1 - same)
         total = trans + costs[-1][None, :]
         back.append(np.argmin(total, axis=1))
         static = np.array([_static_cost(c, tuning) for c in cur])
@@ -282,10 +314,60 @@ def assign_fingerings(events: list[Event], tuning: list[int], max_fret: int = 22
         kept[i].fingering = cands[i][j]
         if i > 0:
             j = int(back[i - 1][j])
-    return kept
+    # keep legato marks only where they are playable: one note, same string, a different fret
+    for ev in kept:
+        if len(ev.notes) > 1:
+            for n in ev.notes.values():
+                n.legato = ""
+    for prev, ev in zip(kept, kept[1:]):
+        if not legato_into(ev):
+            continue
+        n = next(iter(ev.notes.values()))
+        (s_cur, f_cur), = ev.fingering.items()
+        f_prev = prev.fingering.get(s_cur)
+        if len(prev.fingering) != 1 or f_prev is None or f_prev == f_cur or f_prev < 0:
+            n.legato = ""
+        elif n.legato != "slide":
+            n.legato = "hammer" if f_cur > f_prev else "pull"
+    return _finger_dead(dead_events, kept)
+
+
+def _finger_dead(dead: list[Event], fingered: list[Event]) -> list[Event]:
+    """Muted strums go on the strings of the shape being played (or D-G-B by default)."""
+    out = sorted(fingered + dead, key=lambda e: e.slot)
+    shape: list[int] = [2, 3, 4]
+    for ev in out:
+        if ev.dead:
+            ev.fingering = {s: -1 for s in shape}
+        elif len(ev.fingering) >= 2:
+            shape = sorted(ev.fingering)
+    return out
 
 
 # --------------------------------------------------------------------------- rendering
+
+def _ascii_token(fret: int, note: Note | None) -> str:
+    """Fret number with standard tab symbols: x muted, h/p hammer/pull, / \\ slides,
+    b bend, r release, ~ vibrato."""
+    if fret < 0:
+        return "x"
+    tok = str(fret)
+    if note is None:
+        return tok
+    if note.legato == "hammer":
+        tok = "h" + tok
+    elif note.legato == "pull":
+        tok = "p" + tok
+    elif note.legato == "slide":
+        tok = ("/" if note.slide_dir >= 0 else "\\") + tok
+    elif note.slide_in:
+        tok = ("/" if note.slide_in < 0 else "\\") + tok  # from below = sliding up
+    if note.bend:
+        tok += "b"
+    elif note.vibrato:
+        tok += "~"
+    return tok
+
 
 def string_labels(tuning: list[int]) -> list[str]:
     names = [NOTE_NAMES[m % 12] for m in tuning]
@@ -307,6 +389,7 @@ def render_tab(events: list[Event], tuning: list[int], grid: Grid, *,
         lines += [title, "=" * len(title)]
     lines.append("Tuning: " + " ".join(midi_to_name(m) for m in tuning) + " (low to high)")
     lines.append(f"Tempo: ~{grid.tempo:.0f} BPM, {beats_per_measure}/4, one column = 1/{4 * subdivisions} note")
+    lines.append("Symbols: x muted  h hammer-on  p pull-off  / slide  b bend  ~ vibrato")
     chord_slots: dict[int, str] = {}
     for c in chords or []:
         if c.label != "N":
@@ -340,8 +423,11 @@ def render_tab(events: list[Event], tuning: list[int], grid: Grid, *,
                 ev = at.get(slot)
                 for s in range(len(tuning)):
                     fret = ev.fingering.get(s) if ev else None
-                    cell = "-" * width if fret is None else ("-" + str(fret)).ljust(width, "-")
-                    rows[s] += cell
+                    if fret is None:
+                        rows[s] += "-" * width
+                        continue
+                    tok = _ascii_token(fret, ev.note_on(s, tuning))
+                    rows[s] += ("-" + tok).ljust(width, "-") if len(tok) < width else tok[:width]
             rows = [r + "-|" for r in rows]
         if chord_slots:
             lines.append("".join(chord_row).rstrip())
