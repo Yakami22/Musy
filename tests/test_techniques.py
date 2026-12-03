@@ -47,9 +47,10 @@ def performance(tmp_path_factory):
     # 4.5 s  slide into D4 (62) from 3 semitones below in 60 ms
     c = np.full(n(0.6), 62.0); c[:n(0.06)] = np.linspace(59, 62, n(0.06))
     place(buf, tone(c), 4.5)
-    # 5.6 s  C4 (60) picked, 5.85 s hammer-on to D4 (62): no new pick attack
-    place(buf, tone(np.full(n(0.25), 60.0), decay=1.5), 5.6)
-    place(buf, tone(np.full(n(0.5), 62.0), attack=False, decay=1.5) * 0.7, 5.85)
+    # 5.6 s  C4 (60) picked, 5.85 s hammer-on to D4 (62): the same string keeps vibrating,
+    # only its pitch jumps (no new pick attack)
+    c = np.full(n(0.75), 60.0); c[n(0.25):] = 62.0
+    place(buf, tone(c, decay=1.5), 5.6)
     # 7.0 s  muted strum: a short noisy burst, no pitch
     rng = np.random.default_rng(1)
     burst = rng.uniform(-1, 1, n(0.05)) * np.exp(-np.arange(n(0.05)) / (0.01 * SR)) * 1.5

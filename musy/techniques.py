@@ -29,13 +29,14 @@ FMIN_MIDI = 38               # D2: a little below the lowest standard-tuning not
 N_BINS = BPO * 6             # 6 octaves: up to ~D8, covers every fretted fundamental
 FPS = SR / HOP
 
-# Thresholds in musical units. Tuned on IDMT-SMT-Guitar dataset 2 (two guitars) and
-# checked on its third guitar; see scripts/techniques_eval.py and scripts/technique_features.py.
+# Thresholds in musical units. Tuned on IDMT-SMT-Guitar dataset 2 (two of its guitars) and
+# checked on the third; see scripts/techniques_eval.py. Bends and vibrato favour precision:
+# a wrong technique mark in a tab misleads more than a missing one.
 PARAMS = {
-    "bend_rise": 0.8,        # semitones of smooth rise within a note to call it a bend
-    "bend_max_jump": 0.8,    # a real bend is continuous: larger frame-to-frame jumps = tracking error
-    "chain_max_dur": 0.15,   # a bend the transcriber split into notes: first note this short...
-    "chain_rise": 0.3,       # ...already rising this much, then +1/+2 semitones with no new pick
+    "bend_rise": 0.7,        # semitones of smooth rise within a note to call it a bend
+    "bend_max_jump": 0.5,    # a real bend is continuous: larger frame-to-frame jumps = tracking error
+    "chain_max_dur": 0.1,    # a bend the transcriber split into notes: first note this short...
+    "chain_rise": 0.2,       # ...already rising this much, then +1/+2 semitones with no new pick
     "vib_depth": 0.2,        # semitones peak-to-peak
     "vib_cycles": 2.0,       # full oscillations
     "vib_irregularity": 0.3, # std/mean of half-periods
@@ -43,12 +44,12 @@ PARAMS = {
     "slide_max_dur": 0.12,   # slide = very short note handing over to a neighbour fret...
     "slide_steps": (1, 4),   # ...this many semitones away
     "slide_gap": 0.03,       # seconds
-    "slide_dark": 0.0,       # the arriving note has less pick noise than a typical picked note
+    "slide_dark": 3.0,       # the arriving note has less pick noise than a typical picked note
     "slide_in_min": 1.6,     # semitones covered by a slide into a note
-    "legato_attack": 0.7,    # attack strength (vs typical picked note) below this...
-    "legato_dark": -6.0,     # ...and less pick noise than this (dB vs typical) = legato
+    "legato_attack": 0.35,   # attack strength (vs typical picked note) below this...
+    "legato_dark": -9.0,     # ...and less pick noise than this (dB vs typical) = legato
     "dead_strength": 0.55,   # unpitched onset strength (vs typical) for a muted strum
-    "dead_decay": 0.35,      # muted strums die out: RMS 120 ms later below this fraction
+    "dead_decay": 0.5,       # muted strums die out: RMS 120 ms later below this fraction
 }
 VIB_RATE = PARAMS["vib_rate"]
 
@@ -60,6 +61,7 @@ class Analysis:
     hf_db: np.ndarray         # energy above 2.5 kHz per frame, dB (pick noise)
     full_db: np.ndarray       # total energy per frame, dB
     rms: np.ndarray
+    sal: np.ndarray | None = None  # basic-pitch pitch salience (bins x frames, 3 bins/semitone from A0)
 
 
 def analyse_audio(path: Path) -> Analysis:
@@ -77,40 +79,69 @@ def analyse_audio(path: Path) -> Analysis:
     hf_db = 10 * np.log10(P[hf].sum(axis=0) + 1e-12)
     full_db = 10 * np.log10(P.sum(axis=0) + 1e-12)
     rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
-    return Analysis(cdb, flux, hf_db, full_db, rms)
+    return Analysis(cdb, flux, hf_db, full_db, rms, salience(path))
+
+
+def salience(path: Path) -> np.ndarray | None:
+    """Spotify basic-pitch's pitch-salience map: trained to follow pitch through bends and
+    vibrato while ignoring overtones and other notes. Same frame rate as our analysis."""
+    try:
+        import logging
+        import warnings
+        logging.getLogger().setLevel(logging.ERROR)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            from basic_pitch import ICASSP_2022_MODEL_PATH
+            from basic_pitch.inference import run_inference
+            model = Path(ICASSP_2022_MODEL_PATH).parent / "nmp.onnx"
+            return run_inference(str(path), str(model if model.exists() else ICASSP_2022_MODEL_PATH))[
+                "contour"].T.astype(np.float32)
+    except Exception:
+        return None
 
 
 def _frame(t: float) -> int:
     return int(round(t * FPS))
 
 
-def pitch_contour(a: Analysis, note: Note, below: float = 3.0, above: float = 3.0) -> np.ndarray:
+def pitch_contour(a: Analysis, note: Note, below: float = 3.0, above: float = 3.0,
+                  source: str = "auto") -> np.ndarray:
     """Deviation (semitones) from the note's nominal pitch, one value per frame; NaN where
     the note isn't clearly audible. Tracks the strongest peak near the nominal pitch and
-    then follows it with a continuity limit, so it can follow a bend or a slide."""
+    then follows it with a continuity limit, so it can follow a bend or a slide.
+
+    source: "sal" (basic-pitch salience, far fewer false bends; default when available)
+    or "cqt" (our fine CQT)."""
+    use_sal = a.sal is not None and source in ("auto", "sal")
+    mat = a.sal if use_sal else a.cqt_db
+    bpo, fmin = (36, 21) if use_sal else (BPO, FMIN_MIDI)
     f0, f1 = _frame(note.start), max(_frame(note.end), _frame(note.start) + 3)
-    f1 = min(f1, a.cqt_db.shape[1])
+    f1 = min(f1, mat.shape[1])
     if f1 - f0 < 3:
         return np.full(max(f1 - f0, 0), np.nan)
-    centre = (note.pitch - FMIN_MIDI) * (BPO / 12)
-    lo = int(max(0, centre - below * BPO / 12))
-    hi = int(min(a.cqt_db.shape[0] - 1, centre + above * BPO / 12))
-    seg = a.cqt_db[lo:hi + 1, f0:f1]
+    centre = (note.pitch - fmin) * (bpo / 12)
+    lo = int(max(0, centre - below * bpo / 12))
+    hi = int(min(mat.shape[0] - 1, centre + above * bpo / 12))
+    seg = mat[lo:hi + 1, f0:f1]
     n = seg.shape[1]
     out = np.full(n, np.nan)
-    floor = seg.max() - 30.0  # ignore anything 30 dB below the note's loudest moment
+    if seg.size == 0:
+        return out
+    # ignore weak bins: 30 dB below the note's peak (CQT) / a quarter of its salience
+    floor = seg.max() * 0.25 if use_sal else seg.max() - 30.0
+    step = 2 if use_sal else 3  # max bins per frame (~60-67 cents)
     # seed: the loudest frame within the first 120 ms, at the peak nearest the nominal pitch
     k0 = int(np.argmax(seg[:, : max(1, min(n, int(0.12 * FPS)))].max(axis=0)))
     prev = None
     for k in list(range(k0, n)) + list(range(k0 - 1, -1, -1)):
         if k == k0 - 1:
             prev = out[k0] if not np.isnan(out[k0]) else None
-            prev = None if prev is None else (prev * BPO / 12 + centre - lo)
+            prev = None if prev is None else (prev * bpo / 12 + centre - lo)
         col = seg[:, k]
         if prev is None:
             cand = range(len(col))
-        else:  # follow the previous position: at most 3 bins (60 cents) per frame
-            cand = range(max(0, int(prev) - 3), min(len(col), int(prev) + 4))
+        else:  # follow the previous position, limited jump per frame
+            cand = range(max(0, int(prev) - step), min(len(col), int(prev) + step + 1))
         cand = list(cand)
         if not cand:
             continue
@@ -125,7 +156,7 @@ def pitch_contour(a: Analysis, note: Note, below: float = 3.0, above: float = 3.
         else:
             off = 0.0
         pos = j + off
-        out[k] = (pos + lo - centre) * 12 / BPO
+        out[k] = (pos + lo - centre) * 12 / bpo
         prev = pos
     return out
 
@@ -209,13 +240,13 @@ def pick_brightness(a: Analysis, t: float) -> float:
     return float(a.hf_db[lo:hi].max() - a.full_db[lo:hi].max())
 
 
-def detect(stem: Path, notes: list[Note], beats: np.ndarray | None = None) -> list[Note]:
+def detect(stem: Path, notes: list[Note], analysis: Analysis | None = None) -> list[Note]:
     """Annotate `notes` with techniques (in place) and return them plus muted-strum notes."""
     import librosa
 
     if not notes:
         return notes
-    a = analyse_audio(stem)
+    a = analysis or analyse_audio(stem)
     attacks = np.array([attack_strength(a, n.start) for n in notes])
     typical = float(np.percentile(attacks, 70)) or 1.0
     bright = np.array([pick_brightness(a, n.start) for n in notes])
