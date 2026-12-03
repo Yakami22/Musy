@@ -57,6 +57,34 @@ def alphatex(events: list[Event], tuning: list[int], grid: Grid, *, title: str =
     if not events:
         return "\n".join(head + [f"\\ts {beats_per_bar} 4 r.1 |"]), 0
 
+    # techniques that alphaTab marks on the *origin* note (hammer-on/pull-off arcs, legato
+    # slides): find, for each legato note, the previous note on the same string
+    origin_fx: dict[tuple[int, int], str] = {}
+    last_on_string: dict[int, Event] = {}
+    for ev in events:
+        for s_, fr in ev.fingering.items():
+            n = ev.note_on(s_, tuning)
+            if n is not None and n.legato and s_ in last_on_string and len(ev.fingering) == 1:
+                origin_fx[(last_on_string[s_].slot, s_)] = "sl" if n.legato == "slide" else "h"
+            last_on_string[s_] = ev
+
+    def note_tex(ev: Event, s_: int, fr: int) -> str:
+        if fr < 0:
+            return f"x.{n_strings - s_}"
+        fx = []
+        n = ev.note_on(s_, tuning)
+        if n is not None:
+            if n.bend:
+                q = max(1, int(round(n.bend * 2)))  # alphaTab bend values are quarter tones
+                fx.append(f"b (0 {q} {q} 0)" if n.release else f"b (0 {q})")
+            if n.vibrato:
+                fx.append("v")
+            if n.slide_in:
+                fx.append("sib" if n.slide_in < 0 else "sia")
+        if (ev.slot, s_) in origin_fx:
+            fx.append(origin_fx[(ev.slot, s_)])
+        return f"{fr}.{n_strings - s_}" + ("{" + " ".join(fx) + "}" if fx else "")
+
     first_bar = min(events[0].slot // slots_per_bar, 0)
     last_bar = events[-1].slot // slots_per_bar
     by_bar: dict[int, list[Event]] = {}
@@ -92,7 +120,7 @@ def alphatex(events: list[Event], tuning: list[int], grid: Grid, *, title: str =
             nxt = evs[i + 1].slot if i + 1 < len(evs) else start + slots_per_bar
             length = max(1, min(ev.end_slot, nxt) - ev.slot)
             frets = sorted(ev.fingering.items())
-            notes = " ".join(f"{fr}.{n_strings - s}" for s, fr in frets)
+            notes = " ".join(note_tex(ev, s, fr) for s, fr in frets)
             content = notes if len(frets) == 1 else f"({notes})"
             parts = _split(length * unit)
             d, dot = parts[0]

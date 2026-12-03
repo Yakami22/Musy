@@ -81,25 +81,53 @@
     const hw = $("#hw"); hw.hidden = false;
     hw.textContent = state.config.gpu ? "GPU" : "CPU";
     hw.classList.toggle("gpu", !!state.config.gpu);
-    hw.title = state.config.gpu ? "Running on a GPU: separation is fast" : "Running on CPU: Best quality takes a few minutes per song";
+    hw.title = state.config.gpu ? "Running on a GPU: separation is fast" : "Running on CPU (no GPU): processing is much slower";
+    if (!state.config.gpu) segSet($("#quality"), "fast");  // Best on CPU can take most of an hour
     updateSpeedNote();
   }
+  // seconds of processing per second of audio for this machine and quality
+  function speedFactor(q) {
+    const c = state.config || {}; const sp = c.speed;
+    if (!sp) return null;
+    if (c.gpu) return sp.gpu[q];
+    return sp.cpu4[q] * Math.max(1, 4 / (c.cpus || 2));
+  }
+  const fmtMin = (sec) => sec < 90 ? `${Math.max(1, Math.round(sec / 10) * 10)} s` : `${Math.round(sec / 60)} min`;
   function updateSpeedNote() {
-    const q = segValue($("#quality"));
+    const q = $("#nosep").checked ? "none" : segValue($("#quality"));
     const gpu = state.config && state.config.gpu;
-    $("#speed-note").textContent = q === "best"
-      ? (gpu ? "Best: two-model separation, about 1 minute per song on this GPU."
-             : "Best: two-model separation for the cleanest guitar. On CPU, allow ~2–3 minutes per minute of audio.")
-      : "Fast: single-model separation, about 3× quicker, a bit more bleed from other instruments.";
+    const what = { best: "Best: two-model separation, the cleanest guitar.",
+      fast: "Fast: one-model separation, about 3× quicker, a little more bleed from other instruments.",
+      none: "No separation: for recordings of guitar alone." }[q];
+    let est = "";
+    const f = speedFactor(q);
+    const len = Math.min(+$("#duration").value || state.fileDuration || 0, (state.fileDuration || Infinity) - (+$("#start").value || 0));
+    if (f && len > 0) est = ` Estimated time for this song: about ${fmtMin(f * len + 15)}.`;
+    else if (f) est = ` About ${fmtMin(f * 60)} per minute of audio.`;
+    const cpuWarn = !gpu ? " No GPU here: " + (q === "best" ? "Best will be slow and the session may time out on Colab." : "Fast is recommended.") : "";
+    $("#speed-note").textContent = what + est + cpuWarn;
+    $("#speed-note").classList.toggle("warn", !gpu && q === "best");
   }
 
   function setFile(f) {
     state.file = f;
+    state.fileDuration = 0;
     const drop = $("#drop");
     drop.classList.toggle("has-file", !!f);
     $("#drop-title").textContent = f ? f.name : "Drop an audio file here";
     $("#drop-sub").textContent = f ? `${(f.size / 1048576).toFixed(1)} MB · click to change` : "or click to browse · MP3, WAV, M4A, FLAC";
-    if (f) $("#url").value = "";
+    if (f) {
+      $("#url").value = "";
+      // read the duration locally (no upload) for the time estimate
+      const probe = new Audio(); const url = URL.createObjectURL(f);
+      probe.preload = "metadata"; probe.src = url;
+      probe.addEventListener("loadedmetadata", () => {
+        state.fileDuration = isFinite(probe.duration) ? probe.duration : 0;
+        $("#drop-sub").textContent = `${fmt(state.fileDuration)} · ${(f.size / 1048576).toFixed(1)} MB · click to change`;
+        URL.revokeObjectURL(url); updateSpeedNote();
+      }, { once: true });
+    }
+    updateSpeedNote();
   }
   function initUpload() {
     const drop = $("#drop"), input = $("#file");
@@ -110,6 +138,7 @@
     drop.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) setFile(f); });
     $("#url").addEventListener("input", () => { if ($("#url").value.trim()) setFile(null); });
     segInit($("#quality"), updateSpeedNote);
+    for (const id of ["#nosep", "#duration", "#start"]) $(id).addEventListener("input", updateSpeedNote);
     $(".stepper").addEventListener("click", (e) => {
       const d = +((e.target.closest("button") || {}).dataset || {}).d || 0;
       const o = $("#capo"); o.value = Math.max(0, Math.min(12, +o.value + d)); o.textContent = o.value;
@@ -177,7 +206,13 @@
     $$("#stages li").forEach((li, i) => {
       li.className = job.status === "done" || i < cur ? "done" : i === cur && job.status === "running" ? "active" : "";
     });
-    $("#p-hint").textContent = job.stage === "separate" ? "separation is the slow part" : job.label || "";
+    // remaining time from the actual pace so far (shown once there's enough progress to judge)
+    let hint = job.stage === "separate" ? "separation is the slow part" : job.label || "";
+    if (job.status === "running" && job.progress > 0.06 && job.elapsed > 10) {
+      const left = job.elapsed * (1 - job.progress) / job.progress;
+      hint = `about ${fmtMin(left)} left`;
+    }
+    $("#p-hint").textContent = hint;
     clearInterval(tickTimer);
     let el = job.elapsed || 0; $("#p-elapsed").textContent = fmt(el);
     if (job.status === "running") tickTimer = setInterval(() => ($("#p-elapsed").textContent = fmt(++el)), 1000);
@@ -207,6 +242,7 @@
     buildDownloads(r);
     buildChordLane(r);
     $("#t-dur").textContent = fmt(r.duration);
+    buildLegend(r.technique_counts || {});
     segSet($("#position"), r.position || "auto");
     show("result");
     buildMixer(r);
@@ -214,6 +250,21 @@
     renderScore(r.alphatex);
     loadWave();
     fetch(fileUrl("tab.txt")).then((x) => x.text()).then((t) => ($("#tab-text").textContent = t)).catch(() => {});
+  }
+
+  function buildLegend(counts) {
+    const items = [
+      ["muted", "x", "muted strum", "Strings damped by the fretting hand: a percussive 'chk' (funk scratch)"],
+      ["bends", "b", "bend", "Push the string to raise the pitch; the arrow shows how far (½, full…)"],
+      ["vibrato", "~", "vibrato", "Shake the string to wobble the pitch"],
+      ["slides", "/", "slide", "Slide the finger along the string to the next fret"],
+      ["hammer_pull", "h p", "hammer-on / pull-off", "Sound the next note with the fretting hand only, no new pick"],
+    ];
+    const shown = items.filter(([k]) => counts[k] > 0);
+    const el = $("#legend");
+    el.hidden = shown.length === 0;
+    el.innerHTML = '<span class="opt-label">Techniques found</span>' + shown.map(([k, sym, name, tip]) =>
+      `<span class="tech" title="${tip}"><b>${sym}</b> ${counts[k]} ${name}${counts[k] > 1 && !name.includes("/") ? "s" : ""}</span>`).join("");
   }
 
   function buildDownloads(r) {

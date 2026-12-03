@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import queue
 import re
 import shutil
@@ -144,7 +145,7 @@ class Worker:
 def _slim(result: dict) -> dict:
     keep = ("title", "duration", "tempo", "beats_per_bar", "beat_source", "beats", "downbeat_phase",
             "first_bar", "tuning", "capo", "separation", "chords", "alphatex", "files", "elapsed",
-            "subdivisions", "tracks", "tuning_cents", "engine", "position")
+            "subdivisions", "tracks", "tuning_cents", "engine", "position", "technique_counts")
     out = {k: result[k] for k in keep if k in result}
     out["n_notes"] = len(result.get("notes", []))
     return out
@@ -215,7 +216,10 @@ def create_app() -> FastAPI:
         return {"version": __version__, "tunings": list(TUNINGS), "gpu": gpu,
                 "stages": [{"id": s, "label": l} for s, l, _ in STAGES],
                 "max_seconds": MAX_SECONDS, "max_upload_mb": MAX_UPLOAD_MB,
-                "example": EXAMPLE.exists()}
+                "example": EXAMPLE.exists(), "cpus": os.cpu_count() or 2,
+                # processing seconds per second of audio, measured on a T4 GPU and a 4-core CPU
+                "speed": {"gpu": {"best": 0.3, "fast": 0.15, "none": 0.08},
+                          "cpu4": {"best": 2.4, "fast": 0.9, "none": 0.35}}}
 
     @app.post("/api/jobs")
     async def create_job(
