@@ -58,26 +58,51 @@ def cmd_transcribe(base: Path, cache: Path) -> None:
             print(i, xml.stem, len(notes), flush=True)
 
 
-def cmd_score(base: Path, cache: Path) -> dict:
+def analysis(wav: Path, cache: Path):
+    """Audio analysis cached as .npz so threshold searches don't recompute it."""
+    import numpy as np
+    from musy import techniques
+    f = cache / (wav.stem + ".analysis.npz")
+    sal_f = cache / (wav.stem + ".bp.npy")
+    if f.exists():
+        z = np.load(f)
+        if sal_f.exists():
+            sal = np.load(sal_f)
+        else:
+            sal = techniques.salience(wav)
+            np.save(sal_f, sal)
+        return techniques.Analysis(z["cqt_db"], z["flux"], z["hf_db"], z["full_db"], z["rms"], sal)
+    a = techniques.analyse_audio(wav)
+    np.savez(f, cqt_db=a.cqt_db.astype(np.float32), flux=a.flux, hf_db=a.hf_db, full_db=a.full_db, rms=a.rms)
+    np.save(sal_f, a.sal)
+    return a
+
+
+def cmd_score(base: Path, cache: Path, split: str = "all", quiet: bool = False) -> dict:
+    """split: all | train (guitars AR, FS) | test (guitar LP, never used for tuning)."""
     from musy import techniques
     from musy.transcribe import Note
 
     found, total = Counter(), Counter()     # recall per technique
     false_alarm, normal = Counter(), 0      # technique flags on NO-labelled notes
     for xml in files(base):
+        if split == "train" and xml.stem.startswith("LP") or split == "test" and not xml.stem.startswith("LP"):
+            continue
         wav, truth = load(xml)
         cached = cache / (xml.stem + ".json")
         if not cached.exists():
             continue
         notes = [Note(s, e, p, v) for s, e, p, v in json.loads(cached.read_text())]
-        pred = techniques.detect(wav, notes)
+        pred = techniques.detect(wav, notes, analysis(wav, cache))
         for ev in truth:
             near = [n for n in pred if abs(n.start - ev["onset"]) < 0.08]
+            # a slide labelled on its starting note shows up on the note it arrives at
+            after = [n for n in pred if ev["onset"] - 0.08 < n.start < min(ev["offset"], ev["onset"] + 0.4)]
             label = LABELS.get(ev["style"])
             flags = {
                 "bend": any(n.bend for n in near),
                 "vibrato": any(n.vibrato for n in near),
-                "slide": any(n.slide_in or n.legato == "slide" for n in near),
+                "slide": any(n.slide_in for n in near) or any(n.legato == "slide" for n in after),
                 "dead": any(n.dead for n in near) or (bool(near) is False and ev["style"] == "DN"
                                                        and False),
                 "legato": any(n.legato in ("hammer", "pull") for n in near),
@@ -89,15 +114,27 @@ def cmd_score(base: Path, cache: Path) -> dict:
                 normal += 1
                 for k, v in flags.items():
                     false_alarm[k] += v
-    print("technique   recall")
+    res = {}
     for k in ("bend", "vibrato", "slide", "dead"):
-        print(f"  {k:8s}  {found[k]:4d}/{total[k]:<4d} = {found[k] / max(total[k], 1):.2f}")
-    print(f"false alarms on {normal} normal notes:",
-          "  ".join(f"{k} {false_alarm[k] / max(normal, 1):.3f}" for k in ("bend", "vibrato", "slide", "dead", "legato")))
-    return {"recall": {k: found[k] / max(total[k], 1) for k in total},
-            "false_alarm": {k: false_alarm[k] / max(normal, 1) for k in false_alarm}}
+        tp, fp = found[k], false_alarm[k]
+        prec = tp / max(tp + fp, 1)
+        rec = tp / max(total[k], 1)
+        res[k] = {"recall": rec, "false_alarm": fp / max(normal, 1), "precision": prec,
+                  "f1": 2 * prec * rec / max(prec + rec, 1e-9), "n": total[k]}
+    res["legato_false_alarm"] = false_alarm["legato"] / max(normal, 1)
+    if not quiet:
+        print(f"split={split}: {normal} normal notes")
+        print("  technique  recall  precision  F1   false alarms on normal notes")
+        for k in ("bend", "vibrato", "slide", "dead"):
+            r = res[k]
+            print(f"  {k:9s}  {r['recall']:.2f}    {r['precision']:.2f}     {r['f1']:.2f}  {r['false_alarm']:.3f}   (n={r['n']})")
+        print(f"  hammer/pull marked on normal notes: {res['legato_false_alarm']:.3f}")
+    return res
 
 
 if __name__ == "__main__":
     cmd, base, cache = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
-    {"transcribe": cmd_transcribe, "score": cmd_score}[cmd](base, cache)
+    if cmd == "transcribe":
+        cmd_transcribe(base, cache)
+    else:
+        cmd_score(base, cache, sys.argv[4] if len(sys.argv) > 4 else "all")
