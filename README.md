@@ -20,6 +20,9 @@ Switch the runtime to a T4 GPU, run all cells, and open the link the last cell p
 - **Notation + tab** rendered with [alphaTab](https://alphatab.net), with chord names
   and bar lines on the real downbeats, and a cursor that follows the recording.
   Click a note to jump there.
+- **Playing techniques in the tab:** muted strums (x, funk scratch), bends (with
+  the amount: ½, full…), vibrato (~), slides (/ \\), hammer-ons and pull-offs (h p),
+  drawn in both notation and tab, with a legend of what was found in the song
 - **Neck position control:** re-finger the whole tab instantly in open, middle or
   high position (the notes stay the same)
 - **Downloads:** Guitar Pro (`.gp`), print/PDF, MIDI, text tab, stems
@@ -34,6 +37,7 @@ Switch the runtime to a T4 GPU, run all cells, and open the link the last cell p
 | Tuning | Detects recordings that aren't at A440 and corrects them before transcription |
 | Notes | High-resolution guitar transcription ([Riley, Edwards & Dixon, ICASSP 2024](https://arxiv.org/abs/2402.15258); weights: [xavriley/midi-transcription-models](https://huggingface.co/xavriley/midi-transcription-models), MIT). Spotify basic-pitch is the fallback (`--engine basic-pitch`). |
 | Chords | Beat-synchronous chroma of the harmonic stems with the bass as root, Viterbi smoothing, minimum two beats |
+| Techniques | Each note's pitch is followed through Spotify basic-pitch's pitch-salience map (bends, vibrato, slides). Attack strength and pick noise separate picked notes from hammer-ons/pull-offs. Unpitched percussive hits that die out fast are muted strums. |
 | Fingering | Viterbi over playable shapes: compact shapes, small hand moves, a learned string prior (GuitarSet), and an optional target neck position |
 
 ## Accuracy
@@ -56,6 +60,23 @@ Two benchmarks, both scored note by note against ground truth (onset ±50 ms):
 | EGSet12 band mix: tab F1 | | | 0.35 |
 | Downbeats found (GuitarSet) | | 100% | **100%** |
 | Chord accuracy (root + maj/min, GuitarSet) | | 86% | **85%** |
+
+**Playing techniques** were scored on IDMT-SMT-Guitar (real recordings with hand-labelled
+techniques; used only for testing, not shipped). Thresholds were tuned on two of its
+guitars, and these numbers come from the **third guitar**, never used for tuning:
+
+| Technique | Found (recall) | Right when marked (precision) | False marks on normal notes |
+| --- | --- | --- | --- |
+| Muted / dead notes (x) | 0.83 | 0.55 | 4.3 % |
+| Vibrato | 0.39 | 0.81 | 0.4 % |
+| Slides | 0.14 | 0.50 | 0.4 % |
+| Bends | 0.14 | 0.47 | 0.7 % |
+| Hammer-on / pull-off | (not labelled in the data) | | 2.0 % |
+
+Technique marks are tuned to be trustworthy rather than exhaustive: a wrong mark in a
+tab misleads more than a missing one. Bends and slides are often missed, and no
+public dataset labels hammer-ons/pull-offs, so their detection is only checked for
+false alarms.
 
 What the numbers mean:
 - **Notes are now mostly right.** On a solo recording, 9 out of 10 notes are found
@@ -111,6 +132,8 @@ pytest
 python scripts/benchmark.py build <guitarset_dir> /tmp/bench   # needs GuitarSet annotation + audio_mono-mic
 python scripts/benchmark.py run   /tmp/bench /tmp/results
 python scripts/benchmark.py score /tmp/bench /tmp/results
+python scripts/techniques_eval.py transcribe <IDMT-SMT-GUITAR_V2 dir> /tmp/idmt   # techniques
+python scripts/techniques_eval.py score <IDMT-SMT-GUITAR_V2 dir> /tmp/idmt test
 ```
 
 Credits: the fingering prior in `musy/data/string_prior.json` holds note counts per

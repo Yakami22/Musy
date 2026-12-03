@@ -1,7 +1,5 @@
 """Technique detection on synthesized guitar-like notes where the answer is known."""
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 

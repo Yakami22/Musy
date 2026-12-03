@@ -90,7 +90,9 @@
     const c = state.config || {}; const sp = c.speed;
     if (!sp) return null;
     if (c.gpu) return sp.gpu[q];
-    return sp.cpu4[q] * Math.max(1, 4 / (c.cpus || 2));
+    // free Colab's "2 CPUs" share one core: a real run there was ~5.5x slower than 4 cores
+    const cpus = c.cpus || 2;
+    return sp.cpu4[q] * (cpus <= 2 ? 5.5 : Math.max(1, 4 / cpus));
   }
   const fmtMin = (sec) => sec < 90 ? `${Math.max(1, Math.round(sec / 10) * 10)} s` : `${Math.round(sec / 60)} min`;
   function updateSpeedNote() {
