@@ -1,0 +1,72 @@
+[
+ {
+  "id": "funk-rhythm",
+  "title": "Funk rhythm",
+  "style": "Funk",
+  "about": "Tight 16th-note chord stabs over a funk groove: listen for how short and percussive the chords are.",
+  "tempo": 114,
+  "seconds": 20,
+  "file": "funk-rhythm.mp3",
+  "credit": "Guitar: GuitarSet (Xi, Bittner, Pauwels, Ye & Bello, ISMIR 2018), CC BY 4.0. Backing band added by Musy."
+ },
+ {
+  "id": "rock-riff",
+  "title": "Rock riff",
+  "style": "Rock",
+  "about": "A driving rock part built on power chords and a repeating riff.",
+  "tempo": 142,
+  "seconds": 20,
+  "file": "rock-riff.mp3",
+  "credit": "Guitar: GuitarSet (Xi, Bittner, Pauwels, Ye & Bello, ISMIR 2018), CC BY 4.0. Backing band added by Musy."
+ },
+ {
+  "id": "rock-lead",
+  "title": "Rock lead",
+  "style": "Rock",
+  "about": "Single-note lead lines in A: great for spotting the scale and the techniques.",
+  "tempo": 130,
+  "seconds": 22,
+  "file": "rock-lead.mp3",
+  "credit": "Guitar: GuitarSet (Xi, Bittner, Pauwels, Ye & Bello, ISMIR 2018), CC BY 4.0. Backing band added by Musy."
+ },
+ {
+  "id": "bossa-nova",
+  "title": "Bossa nova",
+  "style": "Bossa nova",
+  "about": "Jazzy chord voicings in a gentle Brazilian rhythm: lots of 7th chords.",
+  "tempo": 129,
+  "seconds": 20,
+  "file": "bossa-nova.mp3",
+  "credit": "Guitar: GuitarSet (Xi, Bittner, Pauwels, Ye & Bello, ISMIR 2018), CC BY 4.0. Backing band added by Musy."
+ },
+ {
+  "id": "jazz-solo",
+  "title": "Jazz solo",
+  "style": "Jazz",
+  "about": "A melodic jazz line over changing chords: notice the notes outside the scale.",
+  "tempo": 130,
+  "seconds": 22,
+  "file": "jazz-solo.mp3",
+  "credit": "Guitar: GuitarSet (Xi, Bittner, Pauwels, Ye & Bello, ISMIR 2018), CC BY 4.0. Backing band added by Musy."
+ },
+ {
+  "id": "acoustic-strum",
+  "title": "Acoustic strumming",
+  "style": "Singer-songwriter",
+  "about": "Open-chord strumming in E, the way most people start playing guitar.",
+  "tempo": 68,
+  "seconds": 22,
+  "file": "acoustic-strum.mp3",
+  "credit": "Guitar: GuitarSet (Xi, Bittner, Pauwels, Ye & Bello, ISMIR 2018), CC BY 4.0. Backing band added by Musy."
+ },
+ {
+  "id": "electric-piece",
+  "title": "Electric guitar piece",
+  "style": "Electric",
+  "about": "A real Telecaster through an amp, played by a professional guitarist.",
+  "tempo": 150,
+  "seconds": 22,
+  "file": "electric-piece.mp3",
+  "credit": "Guitar: EGSet12 (Pedroza, Abreu, Corey & Roman, 2024), CC BY 4.0. Backing band added by Musy."
+ }
+]

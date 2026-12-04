@@ -50,7 +50,7 @@ def alphatex(events: list[Event], tuning: list[int], grid: Grid, *, title: str =
             chord_at_slot.setdefault(int(round(grid.to_beat(c.start) * subdivisions)), c.label)
 
     head = [f'\\title "{_esc(title) or "Untitled"}"', '\\subtitle "Transcribed with Musy"',
-            f"\\tempo {max(30, round(grid.tempo))}", ".", '\\track "Guitar"',
+            f"\\tempo {max(30, round(grid.tempo))}", ".", '\\track "Guitar"', "\\instrument 27",
             "\\staff {score tabs}", f"\\tuning ({tuning_str})"]
     if capo:
         head.append(f"\\capo {capo}")

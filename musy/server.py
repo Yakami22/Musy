@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import queue
 import re
@@ -29,14 +30,23 @@ from .tab import TUNINGS
 
 STATIC = Path(__file__).parent / "static"
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "test_song.mp3"
+DEMOS_DIR = Path(__file__).resolve().parent.parent / "examples" / "demos"
+
+
+def load_demos() -> list[dict]:
+    f = DEMOS_DIR / "demos.json"
+    if not f.exists():
+        return []
+    return [d for d in json.loads(f.read_text()) if (DEMOS_DIR / d["file"]).exists()]
 WORK = Path(tempfile.gettempdir()) / "musy-jobs"
 MAX_UPLOAD_MB = 150
 MAX_SECONDS = 600
 JOB_TTL = 6 * 3600
 SAFE_FILES = {"tab.txt", "tab.alphatex", "guitar.mid", "notes.json", "mix.mp3", "guitar.wav"}
 # mixer tracks, in display order
-TRACKS = [("vocals", "Vocals"), ("guitar", "Guitar"), ("bass", "Bass"), ("drums", "Drums"),
-          ("piano", "Keys / piano"), ("other", "Other (horns, synths…)"), ("click", "Click")]
+TRACKS = [("mix", "Recording"), ("vocals", "Vocals"), ("guitar", "Guitar"), ("bass", "Bass"), ("drums", "Drums"),
+          ("piano", "Keys / piano"), ("other", "Other (horns, synths…)"),
+          ("tabsynth", "Tab synth (guitar)"), ("click", "Click")]
 TRACK_IDS = {t for t, _ in TRACKS}
 _TRACK_FILE = re.compile(r"track_([a-z]+)\.mp3")
 _STEM_FILE = re.compile(r"stem_([a-z]+)\.wav")
@@ -145,7 +155,8 @@ class Worker:
 def _slim(result: dict) -> dict:
     keep = ("title", "duration", "tempo", "beats_per_bar", "beat_source", "beats", "downbeat_phase",
             "first_bar", "tuning", "capo", "separation", "chords", "alphatex", "files", "elapsed",
-            "subdivisions", "tracks", "tuning_cents", "engine", "position", "technique_counts")
+            "subdivisions", "tracks", "tuning_cents", "engine", "position", "technique_counts",
+            "sections", "learn", "key")
     out = {k: result[k] for k in keep if k in result}
     out["n_notes"] = len(result.get("notes", []))
     return out
@@ -187,10 +198,14 @@ def _make_tracks(d: Path, result: dict) -> list[dict]:
     """Compressed per-stem audio for the browser mixer (+ a click track and the full mix)."""
     stems = d / "stems"
     _ffmpeg(["-i", str(d / "mix.wav"), "-ac", "2", "-b:a", "160k", str(d / "mix.mp3")])
-    if stems.exists():
-        _write_click(result["beats"], result["downbeat_phase"], result["beats_per_bar"],
-                     result["duration"], stems / "click.wav")
+    stems.mkdir(exist_ok=True)
+    if (stems / "guitar.wav").exists():
         shutil.copy(stems / "guitar.wav", d / "guitar.wav")
+    elif not (stems / "drums.wav").exists():
+        # no separation: the recording itself is the main track
+        shutil.copy(d / "mix.wav", stems / "mix.wav")
+    _write_click(result["beats"], result["downbeat_phase"], result["beats_per_bar"],
+                 result["duration"], stems / "click.wav")
     tracks = []
     for tid, label in TRACKS:
         src = stems / f"{tid}.wav"
@@ -216,16 +231,30 @@ def create_app() -> FastAPI:
         return {"version": __version__, "tunings": list(TUNINGS), "gpu": gpu,
                 "stages": [{"id": s, "label": l} for s, l, _ in STAGES],
                 "max_seconds": MAX_SECONDS, "max_upload_mb": MAX_UPLOAD_MB,
-                "example": EXAMPLE.exists(), "cpus": os.cpu_count() or 2,
+                "example": EXAMPLE.exists(), "demos": len(load_demos()), "cpus": os.cpu_count() or 2,
                 # processing seconds per second of audio, measured on a T4 GPU and a 4-core CPU
                 "speed": {"gpu": {"best": 0.3, "fast": 0.15, "none": 0.08},
                           "cpu4": {"best": 2.4, "fast": 0.9, "none": 0.35}}}
+
+    demo_jobs: dict[tuple, str] = {}  # (demo, options...) -> finished/running job id
+
+    @app.get("/api/demos")
+    def demos() -> list[dict]:
+        return [{**d, "audio": f"api/demos/{d['id']}/audio"} for d in load_demos()]
+
+    @app.get("/api/demos/{demo_id}/audio")
+    def demo_audio(demo_id: str) -> FileResponse:
+        d = next((d for d in load_demos() if d["id"] == demo_id), None)
+        if d is None:
+            raise HTTPException(404, "no such demo")
+        return FileResponse(DEMOS_DIR / d["file"], media_type="audio/mpeg")
 
     @app.post("/api/jobs")
     async def create_job(
         file: UploadFile | None = File(None),
         url: str = Form(""),
         example: bool = Form(False),
+        demo: str = Form(""),
         separation: str = Form("best"),
         tuning: str = Form("standard"),
         capo: int = Form(0),
@@ -239,6 +268,14 @@ def create_app() -> FastAPI:
             raise HTTPException(400, "subdivisions must be 2 or 4")
         if not 0 <= capo <= 12:
             raise HTTPException(400, "capo must be between 0 and 12")
+        demo_meta = next((d for d in load_demos() if d["id"] == demo), None) if demo else None
+        if demo and demo_meta is None:
+            raise HTTPException(404, "no such demo")
+        cache_key = (demo, separation, tuning, capo, subdivisions) if demo_meta else None
+        if cache_key and cache_key in demo_jobs:  # a demo already processed with these settings
+            cached = worker.jobs.get(demo_jobs[cache_key])
+            if cached is not None and cached.status != "error":
+                return JSONResponse(cached.public(worker.position(cached)), status_code=200)
         jid = uuid.uuid4().hex[:12]
         jdir = WORK / jid
         jdir.mkdir(parents=True)
@@ -255,6 +292,8 @@ def create_app() -> FastAPI:
                         raise HTTPException(413, f"file is larger than {MAX_UPLOAD_MB} MB")
                     fh.write(chunk)
             source, name = str(src), Path(file.filename).stem
+        elif demo_meta is not None:
+            source, name = str(DEMOS_DIR / demo_meta["file"]), demo_meta["title"]
         elif example and EXAMPLE.exists():
             source, name = str(EXAMPLE), "Demo song"
         elif url:
@@ -273,6 +312,8 @@ def create_app() -> FastAPI:
             raise HTTPException(400, f"invalid option: {e}")
         job = Job(jid, source, opts, name)
         worker.submit(job)
+        if cache_key:
+            demo_jobs[cache_key] = jid
         return JSONResponse(job.public(worker.position(job)), status_code=201)
 
     @app.get("/api/jobs/{jid}")
@@ -310,7 +351,7 @@ def create_app() -> FastAPI:
             r = retab(job.dir, position, capo)
         except ValueError as e:
             raise HTTPException(400, str(e))
-        job.result.update({k: r[k] for k in ("alphatex", "first_bar", "position", "capo")})
+        job.result.update({k: r[k] for k in ("alphatex", "first_bar", "position", "capo", "learn")})
         return job.result
 
     @app.post("/api/jobs/{jid}/mix")
