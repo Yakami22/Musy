@@ -141,6 +141,13 @@ def run(source: str, out_root: Path, opts: Options,
     harmonic = [stems[k] for k in ("guitar", "piano", "other", "bass") if k in stems] or [mix]
     chords = recognize(harmonic, stems.get("bass"), rhythm.beats, rhythm.downbeat_phase,
                        rhythm.beats_per_bar)
+    # name chord roots the way the key spells them (Db, not C#, in Ab major)
+    from .theory import detect_key, respell
+    key = detect_key([{"start": c.start, "end": c.end, "label": c.label} for c in chords],
+                     [{"start": n.start, "end": n.end, "pitch": n.pitch, "dead": n.dead} for n in notes])
+    if key:
+        for c in chords:
+            c.label = respell(c.label, key["tonic"], key["mode"])
     rep("chords", 1)
 
     # 6. tab + exports
@@ -192,6 +199,24 @@ def run(source: str, out_root: Path, opts: Options,
         "options": asdict(opts),
         "elapsed": round(time.time() - t0, 1),
     }
+    # the tab played by a plucked-string synth, on the recording's timeline (a mixer track)
+    try:
+        from .synth import write as write_synth
+        (song_dir / "stems").mkdir(exist_ok=True)
+        write_synth(result["notes"], result["duration"], song_dir / "stems" / "tabsynth.wav")
+    except Exception as e:  # optional: never fail a song over it
+        import logging
+        logging.getLogger(__name__).warning("tab synth failed: %s", e)
+
+    # song sections and the "how this song works" explanation
+    from .theory import explain, sections
+    try:
+        result["sections"] = sections(mix, result["beats"], result["downbeat_phase"],
+                                      result["beats_per_bar"], result["duration"])
+    except Exception:  # never fail a whole song over the structure analysis
+        result["sections"] = []
+    result["learn"] = explain(result)
+    result["key"] = result["learn"].get("key", {})
     (song_dir / "notes.json").write_text(json.dumps(result, indent=1))
     rep("tab", 1)
     return result
@@ -233,6 +258,8 @@ def retab(song_dir: Path, position: str | None = None, capo: int | None = None) 
              events=[{"slot": e.slot, "end_slot": e.end_slot, "pitches": e.pitches,
                       "frets": {str(s): f for s, f in sorted(e.fingering.items())}} for e in events],
              event_times=[round(grid.to_time(e.slot / r["subdivisions"]), 4) for e in events])
+    from .theory import explain
+    r["learn"] = explain(r)  # neck position etc. depend on the fingering
     (song_dir / "notes.json").write_text(json.dumps(r, indent=1))
     return r
 

@@ -26,6 +26,23 @@ Switch the runtime to a T4 GPU, run all cells, and open the link the last cell p
 - **Neck position control:** re-finger the whole tab instantly in open, middle or
   high position (the notes stay the same)
 - **Downloads:** Guitar Pro (`.gp`), print/PDF, MIDI, text tab, stems
+- **Hear the tab:** a "Tab synth" mixer track plays the transcription with a
+  plucked-string guitar model, in time with the recording (bends, slides and
+  vibrato included), so you can check it by ear. "Score synth" plays the tab
+  with alphaTab's guitar sound, even with no audio.
+- **Learn how the song works:** key and scale, what each chord does (I, IV, V…),
+  the repeating progression, rhythm feel (syncopation, 16th-note groove), song
+  sections, where on the neck it's played, a scale to improvise with drawn on a
+  fretboard, and a plain-words "why it sounds good"
+- **Song map and chords:** clickable sections (click to loop one) and chord lane,
+  chord diagrams for every chord in the song, chord names spelled for the key
+- **Library:** save songs in your browser (tab only, or with all audio tracks so
+  you can mix them later), reopen them after the Colab session ends, and
+  export/import them as `.musy` files to move between devices
+- **Demo songs:** seven short guitar pieces (funk, rock riff, rock lead, bossa
+  nova, jazz, acoustic strumming, electric) from the CC BY 4.0 GuitarSet and
+  EGSet12 datasets, with a synthesized backing band
+- **Count-in** before playback, and a "How it works" page explaining each step
 
 ## How it works
 
