@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Musy — song to guitar tab</title>
-  <meta name="description" content="Turn any song into guitar tab: AI stem separation, transcription, chords and synced notation.">
+  <meta name="description" content="Turn any song into guitar tab: separate every instrument, mix them, transcribe the guitar with techniques, and learn how the song works.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 2C9 2 4 5 4 10c0 7 7 16 12 20 5-4 12-13 12-20 0-5-5-8-12-8z' fill='%23f5a524'/></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -12,24 +12,30 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <header class="nav">
-    <a class="brand" href="./" aria-label="Musy home">
+    <a class="brand" href="#/" aria-label="Musy home">
       <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2C9 2 4 5 4 10c0 7 7 16 12 20 5-4 12-13 12-20 0-5-5-8-12-8z"/></svg>
       <span>Musy</span>
     </a>
+    <nav class="nav-links" aria-label="Main">
+      <a href="#/" data-route="home">Home</a>
+      <a href="#/library" data-route="library">Library <span class="count" id="lib-count" hidden></span></a>
+      <a href="#/how" data-route="how">How it works</a>
+    </nav>
     <div class="nav-right">
       <span id="hw" class="pill subtle" hidden></span>
-      <a class="nav-link" href="https://github.com/Yakami22/Musy" target="_blank" rel="noopener">GitHub</a>
     </div>
   </header>
 
-  <!-- ===================================================== upload -->
-  <main id="view-upload" class="view">
-    <section class="hero">
-      <p class="eyebrow">Stem separation · multitrack mixer · tab transcription</p>
+  <main id="main">
+  <!-- ===================================================== home -->
+  <section id="view-home" class="view" hidden>
+    <div class="hero">
+      <p class="eyebrow">Stem separation · tab transcription · music theory</p>
       <h1>Turn any song into <span class="grad">guitar tab</span></h1>
-      <p class="lead">Drop in a track. Musy splits it into vocals, guitar, bass, drums, keys and the rest, lets you mix them any way you want, and transcribes the guitar into tab synced to the recording.</p>
-    </section>
+      <p class="lead">Musy separates every instrument, transcribes the guitar with bends, slides and muted strums, and explains how the song works.</p>
+    </div>
 
     <form id="form" class="card upload-card" novalidate>
       <label id="drop" class="drop" tabindex="0">
@@ -38,13 +44,11 @@
         <span class="drop-title" id="drop-title">Drop an audio file here</span>
         <span class="drop-sub" id="drop-sub">or click to browse · MP3, WAV, M4A, FLAC</span>
       </label>
-
       <div class="or"><span>or paste a link</span></div>
       <div class="field url-field">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
-        <input id="url" type="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off">
+        <input id="url" type="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" aria-label="Song link">
       </div>
-
       <div class="opts">
         <div class="opt">
           <span class="opt-label">Quality</span>
@@ -66,7 +70,6 @@
           </div>
         </div>
       </div>
-
       <details class="adv">
         <summary>Advanced</summary>
         <div class="adv-grid">
@@ -78,27 +81,34 @@
           <label class="check"><input id="nosep" type="checkbox"> Solo guitar recording (skip separation)</label>
         </div>
       </details>
-
       <p id="form-error" class="error" role="alert" hidden></p>
       <div class="actions">
         <button id="go" class="btn primary" type="submit">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 9-14 9V3z"/></svg>
-          Generate tab
+          <span>Generate tab</span>
         </button>
-        <button id="demo" class="btn ghost" type="button" hidden>Try the demo song</button>
       </div>
       <p class="fine" id="speed-note"></p>
     </form>
 
-    <section class="how">
-      <div><b>1</b><h3>Separate</h3><p>Two Demucs models in sequence pull the guitar away from drums, bass, vocals, keys and horns.</p></div>
-      <div><b>2</b><h3>Transcribe</h3><p>Every note is detected, snapped to the real beat grid and bar lines, and chords are named.</p></div>
-      <div><b>3</b><h3>Mix &amp; play along</h3><p>Solo, mute or rebalance any instrument, loop a section, slow it down, and export your own mix.</p></div>
+    <section class="demos" aria-labelledby="demos-h">
+      <div class="section-head">
+        <h2 id="demos-h">Try a demo</h2>
+        <p>Real guitar recordings in different styles, with a backing band. Press ▶ to listen, then analyse.</p>
+      </div>
+      <div class="demo-grid" id="demo-grid"></div>
     </section>
-  </main>
+
+    <section class="features" aria-label="What you get">
+      <div><span class="f-ico">🎚️</span><h3>Every instrument</h3><p>Vocals, guitar, bass, drums, keys and the rest on separate tracks. Solo, mute, loop and export your own mix.</p></div>
+      <div><span class="f-ico">🎸</span><h3>Real guitar tab</h3><p>Notation and tab synced to the recording, with bends, vibrato, slides, hammer-ons and muted strums.</p></div>
+      <div><span class="f-ico">🧠</span><h3>Understand the song</h3><p>Key, chords and what they do, rhythm, song sections, and the scale to improvise with.</p></div>
+      <div><span class="f-ico">💾</span><h3>Keep your tabs</h3><p>Save songs to your library, download Guitar Pro, MIDI, PDF or the stems.</p></div>
+    </section>
+  </section>
 
   <!-- ===================================================== progress -->
-  <main id="view-progress" class="view" hidden>
+  <section id="view-progress" class="view" hidden>
     <div class="card progress-card">
       <p class="eyebrow" id="p-queue">Working on</p>
       <h2 id="p-title">Your song</h2>
@@ -111,60 +121,57 @@
       </div>
       <ol class="stages" id="stages"></ol>
       <p class="fine"><span id="p-elapsed">0:00</span> elapsed · <span id="p-hint"></span></p>
-      <button class="btn ghost small" id="p-cancel" type="button">Start over</button>
+      <button class="btn ghost small" id="p-cancel" type="button">Back to home</button>
     </div>
-  </main>
+  </section>
 
   <!-- ===================================================== result -->
-  <main id="view-result" class="view wide" hidden>
+  <section id="view-result" class="view wide" hidden>
     <div class="result-head">
-      <div>
-        <p class="eyebrow">Guitar tab</p>
+      <div class="rh-main">
+        <p class="eyebrow" id="r-eyebrow">Guitar tab</p>
         <h2 id="r-title">Song</h2>
         <div class="chips" id="r-chips"></div>
       </div>
       <div class="head-actions">
+        <button class="btn" id="save-btn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          <span>Save</span>
+        </button>
         <div class="menu">
           <button class="btn" id="dl-btn" type="button" aria-haspopup="true" aria-expanded="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>
-            Download
+            <span>Download</span>
           </button>
           <div class="menu-list" id="dl-menu" hidden></div>
         </div>
         <button class="btn ghost" id="new-btn" type="button">New song</button>
       </div>
     </div>
+    <p class="notice" id="offline-note" hidden></p>
 
-    <section class="card mixer-card" id="mixer-card">
-      <div class="mixer-head">
-        <span class="opt-label">Mixer</span>
-        <div class="presets" id="presets" role="group" aria-label="Mix presets">
-          <button type="button" data-p="all">Full mix</button>
-          <button type="button" data-p="guitar">Guitar only</button>
-          <button type="button" data-p="noguitar">No guitar</button>
-          <button type="button" data-p="novocals">No vocals</button>
-          <button type="button" data-p="rhythm">Drums + bass</button>
-        </div>
-        <button class="btn small" id="export-mix" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>
-          Export this mix
-        </button>
+    <section class="card map-card" aria-label="Song map">
+      <div class="map-row">
+        <span class="map-label">Sections</span>
+        <div class="lane sections-lane" id="sections-lane"></div>
       </div>
-      <div class="tracks" id="tracks"></div>
-      <p class="fine" id="mixer-note"></p>
+      <div class="map-row">
+        <span class="map-label">Chords <b class="now-chord" id="now-chord">—</b></span>
+        <div class="lane chord-lane" id="chord-lane"></div>
+      </div>
     </section>
 
-    <section class="card chord-card">
-      <div class="lane-head">
-        <span class="opt-label">Chords</span>
-        <span class="now-chord" id="now-chord">—</span>
-      </div>
-      <div class="chord-lane" id="chord-lane"></div>
-    </section>
+    <div class="tabs" role="tablist" aria-label="Views">
+      <button role="tab" id="tab-tab" aria-controls="panel-tab" aria-selected="true" data-tab="tab">Tab</button>
+      <button role="tab" id="tab-mixer" aria-controls="panel-mixer" aria-selected="false" data-tab="mixer">Mixer</button>
+      <button role="tab" id="tab-learn" aria-controls="panel-learn" aria-selected="false" data-tab="learn">Learn</button>
+      <button role="tab" id="tab-chords" aria-controls="panel-chords" aria-selected="false" data-tab="chords">Chords</button>
+    </div>
 
-    <section class="card score-card">
+    <!-- Tab -->
+    <section class="panel card score-card" id="panel-tab" role="tabpanel" aria-labelledby="tab-tab">
       <div class="score-toolbar">
-        <div class="seg small" id="layout">
+        <div class="seg small" id="layout" title="What to show">
           <button type="button" data-v="tabs" aria-checked="true">Tab</button>
           <button type="button" data-v="both" aria-checked="false">Notation + tab</button>
         </div>
@@ -190,12 +197,118 @@
         <div id="score"></div>
         <div class="score-loading" id="score-loading">Rendering notation…</div>
       </div>
+      <details class="text-tab">
+        <summary>Plain-text tab <button class="btn ghost small" id="copy-tab" type="button">Copy</button></summary>
+        <pre id="tab-text"></pre>
+      </details>
     </section>
 
-    <details class="card text-tab">
-      <summary>Plain-text tab <button class="btn ghost small" id="copy-tab" type="button">Copy</button></summary>
-      <pre id="tab-text"></pre>
-    </details>
+    <!-- Mixer -->
+    <section class="panel card mixer-card" id="panel-mixer" role="tabpanel" aria-labelledby="tab-mixer" hidden>
+      <div class="mixer-head">
+        <div class="presets" id="presets" role="group" aria-label="Mix presets">
+          <button type="button" data-p="all">Full mix</button>
+          <button type="button" data-p="guitar">Guitar only</button>
+          <button type="button" data-p="noguitar">No guitar</button>
+          <button type="button" data-p="checktab" title="The tab played by a guitar synth with the band, instead of the real guitar">Check the tab</button>
+          <button type="button" data-p="novocals">No vocals</button>
+          <button type="button" data-p="rhythm">Drums + bass</button>
+        </div>
+        <button class="btn small" id="export-mix" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>
+          <span>Export this mix</span>
+        </button>
+      </div>
+      <div class="tracks" id="tracks"></div>
+      <p class="fine" id="mixer-note"></p>
+    </section>
+
+    <!-- Learn -->
+    <section class="panel learn" id="panel-learn" role="tabpanel" aria-labelledby="tab-learn" hidden></section>
+
+    <!-- Chords -->
+    <section class="panel" id="panel-chords" role="tabpanel" aria-labelledby="tab-chords" hidden>
+      <div class="card chords-card">
+        <p class="fine top">Common shapes for each chord in the song, most used first. Click one to jump to it. The tab shows what the guitarist actually played.</p>
+        <div class="chord-grid" id="chord-grid"></div>
+      </div>
+    </section>
+  </section>
+
+  <!-- ===================================================== library -->
+  <section id="view-library" class="view wide" hidden>
+    <div class="section-head page-head">
+      <h2>Your library</h2>
+      <p>Songs you saved are stored in this browser, on this device. Export a song as a file to keep a copy or move it to another device.</p>
+      <div class="actions">
+        <label class="btn ghost small" for="import-file">Import a .musy file</label>
+        <input type="file" id="import-file" accept=".musy,application/json" hidden>
+      </div>
+    </div>
+    <div class="lib-grid" id="lib-grid"></div>
+    <div class="empty card" id="lib-empty" hidden>
+      <p>No saved songs yet. Analyse a song or a demo, then press <b>Save</b>.</p>
+      <a class="btn primary" href="#/">Analyse a song</a>
+    </div>
+  </section>
+
+  <!-- ===================================================== how it works -->
+  <section id="view-how" class="view" hidden>
+    <article class="how">
+      <p class="eyebrow">How it works</p>
+      <h1>From a recording to playable tab</h1>
+      <p class="lead">Musy chains several AI models and music-analysis steps. Each one was chosen by measuring it against real guitar recordings whose correct notes are known.</p>
+      <svg class="pipeline" viewBox="0 0 900 150" role="img" aria-label="Pipeline: audio, separation, beats, notes, techniques, tab and analysis">
+        <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+        <g class="pl-box"><rect x="5" y="40" width="110" height="70" rx="12"/><text x="60" y="72">Your song</text><text x="60" y="92" class="sub">MP3 / link</text></g>
+        <g class="pl-box"><rect x="155" y="40" width="120" height="70" rx="12"/><text x="215" y="72">Separate</text><text x="215" y="92" class="sub">Demucs</text></g>
+        <g class="pl-box"><rect x="315" y="40" width="120" height="70" rx="12"/><text x="375" y="72">Beats &amp; bars</text><text x="375" y="92" class="sub">Beat This!</text></g>
+        <g class="pl-box"><rect x="475" y="40" width="120" height="70" rx="12"/><text x="535" y="72">Notes</text><text x="535" y="92" class="sub">guitar model</text></g>
+        <g class="pl-box"><rect x="635" y="40" width="120" height="70" rx="12"/><text x="695" y="72">Techniques</text><text x="695" y="92" class="sub">pitch curves</text></g>
+        <g class="pl-box accent"><rect x="795" y="40" width="100" height="70" rx="12"/><text x="845" y="72">Tab</text><text x="845" y="92" class="sub">+ Learn</text></g>
+        <g class="pl-arrows"><path d="M117 75H151"/><path d="M277 75H311"/><path d="M437 75H471"/><path d="M597 75H631"/><path d="M757 75H791"/></g>
+      </svg>
+
+      <div class="how-steps">
+        <section><b>1</b><div><h3>Separating the instruments</h3>
+          <p><a href="https://github.com/adefossez/demucs" target="_blank" rel="noopener">Demucs</a> (Meta AI) is a neural network that splits a mix into stems. In <i>Best</i> mode two Demucs models run one after the other: <code>htdemucs_ft</code> removes vocals, drums and bass, then <code>htdemucs_6s</code> pulls the guitar and the keys out of what's left. That gave a cleaner guitar track than one pass (+1.3 dB in our tests).</p></div></section>
+        <section><b>2</b><div><h3>Finding the beat and the bars</h3>
+          <p><a href="https://github.com/CPJKU/beat_this" target="_blank" rel="noopener">Beat This!</a> (JKU Linz, 2024) finds every beat and the first beat of each bar, so bar lines land on the real "one". The recording's tuning is checked too: if the band isn't at A=440 Hz, it's corrected before transcription.</p></div></section>
+        <section><b>3</b><div><h3>Hearing the notes</h3>
+          <p>A guitar transcription model by <a href="https://arxiv.org/abs/2402.15258" target="_blank" rel="noopener">Riley, Edwards &amp; Dixon</a> (Queen Mary University of London, 2024) listens to the guitar track and writes down every note: pitch, start and end. Spotify's <a href="https://github.com/spotify/basic-pitch" target="_blank" rel="noopener">Basic Pitch</a> is the fallback.</p></div></section>
+        <section><b>4</b><div><h3>Bends, vibrato, slides and muted strums</h3>
+          <p>Each note's pitch is followed through Basic Pitch's fine pitch map: a smooth rise is a bend, a regular wobble is vibrato, a glide is a slide. A new note without a pick attack is a hammer-on or pull-off. A percussive hit with no pitch that dies out fast is a muted strum.</p></div></section>
+        <section><b>5</b><div><h3>Choosing strings and frets</h3>
+          <p>The same note can be played in several places, so Musy tries every playable option and picks the easiest path for a real hand: compact shapes, small moves, and habits learned from real guitarists (the <a href="https://guitarset.weebly.com/" target="_blank" rel="noopener">GuitarSet</a> dataset). You can push it toward the open, middle or high part of the neck.</p></div></section>
+        <section><b>6</b><div><h3>Chords, key, sections and the explanation</h3>
+          <p>Chords come from the harmony of the separated instruments, with the bass for the root. The key comes from the chords and notes (Krumhansl key profiles). Song sections come from comparing how each bar sounds. The <i>Learn</i> tab then explains it all in plain words: what each chord does, the rhythm feel, and which scale to improvise with.</p></div></section>
+        <section><b>7</b><div><h3>Displaying and playing it</h3>
+          <p><a href="https://alphatab.net" target="_blank" rel="noopener">alphaTab</a> draws the notation and tab and exports Guitar Pro files. The <i>Tab synth</i> track is the transcription played by a plucked-string model (Karplus-Strong), lined up with the recording, so you can hear whether the tab matches.</p></div></section>
+      </div>
+
+      <h2>How accurate is it?</h2>
+      <p>Measured note by note against recordings where the correct answer is known:</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Test</th><th>Result</th></tr></thead>
+        <tbody>
+          <tr><td>Notes found, guitar recorded alone (12 real pieces with official tabs)</td><td><b>90%</b></td></tr>
+          <tr><td>Notes found, guitar inside a band mix</td><td>71–78%</td></tr>
+          <tr><td>Bar lines on the real downbeat</td><td>100%</td></tr>
+          <tr><td>Chords (root + major/minor)</td><td>85%</td></tr>
+          <tr><td>Key of the song (180 recordings)</td><td>100%</td></tr>
+          <tr><td>Muted strums found</td><td>83%</td></tr>
+          <tr><td>Vibrato marks that are right</td><td>81%</td></tr>
+        </tbody>
+      </table></div>
+      <p class="fine">The hardest parts are dense mixes (keys and horns playing in the guitar's range) and the choice of string: the same note sounds almost identical in two places on the neck. Treat the result as a strong draft to check by ear: the Tab synth track makes that easy.</p>
+
+      <h2>Credits</h2>
+      <ul class="credits">
+        <li>Demucs (Meta AI), Beat This! (JKU), Basic Pitch (Spotify), high-resolution guitar transcription (Riley et al., MIT licence), alphaTab.</li>
+        <li>Demo songs: guitar from <b>GuitarSet</b> (Xi, Bittner, Pauwels, Ye &amp; Bello, ISMIR 2018) and <b>EGSet12</b> (Pedroza, Abreu, Corey &amp; Roman, 2024), both CC BY 4.0; backing band synthesized by Musy.</li>
+      </ul>
+    </article>
+  </section>
   </main>
 
   <!-- ===================================================== player -->
@@ -207,6 +320,7 @@
     <div class="timeline">
       <div class="times"><span id="t-cur">0:00</span><span id="t-bar"></span><span id="t-dur">0:00</span></div>
       <div class="wave" id="wave">
+        <div class="wave-sections" id="wave-sections"></div>
         <canvas id="wave-canvas"></canvas>
         <div class="wave-loop" id="wave-loop" hidden></div>
         <div class="wave-progress" id="wave-progress"></div>
@@ -214,12 +328,13 @@
       </div>
     </div>
     <div class="player-opts">
-      <div class="loop" role="group" aria-label="Loop">
+      <div class="loop" role="group" aria-label="Loop and practice">
+        <button type="button" class="chip-btn" id="countin" aria-pressed="false" title="Count in one bar of clicks before playing">Count-in</button>
         <button type="button" class="chip-btn" id="loop-a" title="Set loop start (A) at the current position">A</button>
         <button type="button" class="chip-btn" id="loop-b" title="Set loop end (B) and start looping">B</button>
-        <button type="button" class="chip-btn" id="loop-bar" title="Loop the current 2 bars">2 bars</button>
+        <button type="button" class="chip-btn" id="loop-bar" title="Loop the current 2 bars (key L)">2 bars</button>
         <button type="button" class="chip-btn" id="loop-off" title="Stop looping" hidden>✕</button>
-        <button type="button" class="chip-btn" id="synth-btn" aria-pressed="false" title="Hear the tab played by a synth instead of the recording">Tab synth</button>
+        <button type="button" class="chip-btn" id="synth-btn" aria-pressed="false" title="Hear the notation played by the score's own synth">Score synth</button>
       </div>
       <label class="speed">Speed
         <select id="speed">
@@ -228,11 +343,24 @@
         </select>
       </label>
     </div>
+    <div class="count-overlay" id="count-overlay" hidden></div>
   </div>
+
+  <dialog id="save-dialog" class="dialog">
+    <form method="dialog">
+      <h3>Save to your library</h3>
+      <p>Saved songs stay in this browser on this device.</p>
+      <label class="radio"><input type="radio" name="save-what" value="tab" checked> <span><b>Tab and analysis</b><small>Tab, chords, sections, Learn. Small, instant.</small></span></label>
+      <label class="radio"><input type="radio" name="save-what" value="audio"> <span><b>Tab and all audio tracks</b><small id="save-size">Play and mix it later, even after this session ends.</small></span></label>
+      <div class="actions"><button class="btn ghost" value="cancel">Cancel</button><button class="btn primary" value="save" id="save-confirm">Save</button></div>
+    </form>
+  </dialog>
 
   <div class="toast" id="toast" role="status" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@coderline/alphatab@1.9.0/dist/alphaTab.min.js"></script>
+  <script src="chords.js"></script>
+  <script src="library.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

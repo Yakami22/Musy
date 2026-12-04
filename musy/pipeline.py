@@ -141,6 +141,13 @@ def run(source: str, out_root: Path, opts: Options,
     harmonic = [stems[k] for k in ("guitar", "piano", "other", "bass") if k in stems] or [mix]
     chords = recognize(harmonic, stems.get("bass"), rhythm.beats, rhythm.downbeat_phase,
                        rhythm.beats_per_bar)
+    # name chord roots the way the key spells them (Db, not C#, in Ab major)
+    from .theory import detect_key, respell
+    key = detect_key([{"start": c.start, "end": c.end, "label": c.label} for c in chords],
+                     [{"start": n.start, "end": n.end, "pitch": n.pitch, "dead": n.dead} for n in notes])
+    if key:
+        for c in chords:
+            c.label = respell(c.label, key["tonic"], key["mode"])
     rep("chords", 1)
 
     # 6. tab + exports

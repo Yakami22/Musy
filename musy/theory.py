@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
+import re
 import numpy as np
 
 SHARP = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -41,6 +42,27 @@ def spell(pc: int, tonic: int, mode: str) -> str:
     flat_keys_minor = {2, 7, 0, 5, 10, 3}           # Dm Gm Cm Fm Bbm Ebm
     use_flat = tonic in (flat_keys_minor if mode == "minor" else flat_keys_major)
     return (FLAT if use_flat else SHARP)[pc % 12]
+
+
+def respell(label: str, tonic: int, mode: str) -> str:
+    """'C#' -> 'Db' in Ab major: chord roots named the way the key spells them."""
+    c = parse_chord(label)
+    if c is None:
+        return label
+    root = label[:2] if len(label) > 1 and label[1] in "#b" else label[:1]
+    return spell(c[0], tonic, mode) + label[len(root):]
+
+
+def respell_result(result: dict, key: dict) -> None:
+    """Rename chord labels in a result (chord list and alphaTex) to the key's spelling."""
+    if not key:
+        return
+    t, m = key["tonic"], key["mode"]
+    for c in result.get("chords", []):
+        c["label"] = respell(c["label"], t, m)
+    if result.get("alphatex"):
+        result["alphatex"] = re.sub(r'ch "([^"]+)"', lambda mt: f'ch "{respell(mt.group(1), t, m)}"',
+                                    result["alphatex"])
 
 
 # --------------------------------------------------------------------------- key
@@ -327,6 +349,8 @@ def explain(result: dict) -> dict:
     out: dict = {"key": key}
     if not key:
         return out
+    respell_result(result, key)
+    chords = result.get("chords", [])
     tonic, mode = key["tonic"], key["mode"]
     scale = [(tonic + iv) % 12 for iv in SCALES[mode]]
     pitched = [n for n in notes if not n.get("dead") and n.get("pitch", -1) >= 0]
